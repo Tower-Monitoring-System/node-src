@@ -195,7 +195,7 @@ class Simulation {
   Simulation(Profile profile, unsigned seed, bool complementary, std::ostream& trace)
       : profile_(profile), noise_(seed), pipeline_(complementary), trace_(trace) {}
 
-  void prepare();
+  void prepare(bool useFixtureCompensation);
   void thermal();
   void soak(unsigned hours);
 
@@ -255,7 +255,19 @@ Frame Simulation::sample(Pose pose, double temp, bool vibrating, bool fault) {
   return f;
 }
 
-void Simulation::prepare() {
+void Simulation::prepare(bool useFixtureCompensation) {
+#ifndef NODE_ENV_LEGACY
+  if (useFixtureCompensation) {
+    // An oracle verifies the correction against this synthetic model only.
+    // These values never enter production configuration or NVS.
+    imu::CalibrationData data;
+    data.thermal = {vector(profile_.accelThermal), vector(profile_.gyroThermal), 25, 25, 40};
+    if (!data.thermal.valid() || !calibration_.load(data))
+      throw std::runtime_error("Synthetic thermal profile rejected");
+  }
+#else
+  if (useFixtureCompensation) throw std::runtime_error("Prior firmware does not support this comparison");
+#endif
   nodeimu::BaselineCapture capture;
   auto frame = sample({}, 25, false);
   calibration_.start(frame.sample.timeUs);
@@ -420,7 +432,9 @@ void Simulation::soak(unsigned hours) {
 
 int main(int argc, char** argv) {
   try {
-    if (argc != 5) throw std::runtime_error("Usage: runner thermal|soak hours seed trace.csv");
+    const bool compensated = argc == 6 && std::strcmp(argv[5], "--fixture-compensation") == 0;
+    if (argc != 5 && !compensated)
+      throw std::runtime_error("Usage: runner thermal|soak hours seed trace.csv [--fixture-compensation]");
     const auto profile = readProfile();
     const bool thermal = std::strcmp(argv[1], "thermal") == 0;
     if (!thermal && std::strcmp(argv[1], "soak")) throw std::runtime_error("Unknown mode");
@@ -435,7 +449,7 @@ int main(int argc, char** argv) {
     std::cout << std::setprecision(9);
     const auto start = std::chrono::steady_clock::now();
     Simulation replay(profile, seed, config::kUseComplementaryGravity, trace);
-    replay.prepare();
+    replay.prepare(compensated);
     if (thermal) replay.thermal();
     else replay.soak(hours);
     trace.flush();

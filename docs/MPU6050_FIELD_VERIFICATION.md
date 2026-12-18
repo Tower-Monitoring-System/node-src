@@ -42,3 +42,17 @@ Record physical measurements on the mounted enclosure with a calibrated independ
 | Wi-Fi AP and LoRa | Open and close the maintenance AP using the normal button. Repeat after a reboot. Record `IMU STATUS`, Dashboard state, Node `SNAP`/`ACK` logs and Master arrivals. | Check that the AP can be started manually and battery/LoRa sampling resumes after AP shutdown. Check X/Y/Z validity and the existing LoRa packet version after each reset. |
 
 For relative inclination, compute the angle between independently reconstructed unit vertical vectors at the baseline and at each measured pose using `atan2(|g0 × g|, g0 · g)`. Keep relative angle distinct from absolute Spatial Tilt Z and score against the same two reference poses.
+
+## Build an MPU6050 thermal profile
+
+Bù nhiệt tắt mặc định. Xác nhận cảm biến và gá dùng để thu log là đúng cụm sẽ triển khai. Nếu thay MPU6050, xóa hồ sơ nhiệt trước khi sử dụng bo thay thế.
+
+1. Thu bốn phiên UART riêng với bù nhiệt tắt, gồm **fit heating**, **fit cooling**, **check heating** và **check cooling**. Dùng các mức die 25/30/35/40°C hoặc vùng vận hành đã đo. Giữ nguyên góc và đối chiếu độc lập bằng TOPCON trong mỗi cửa sổ. Đặt nhãn khác nhau cho từng plateau trong một tệp. Giữ ít nhất 30 bản ghi hợp lệ và tránh thay đổi quá 0,50°C trong cửa sổ dùng để fit. Hai phiên kiểm định phải độc lập với hai phiên fit. Lưu log gốc và CSV ghép tham chiếu theo quy trình ở trên.
+2. Chạy công cụ fit với nhiệt độ die tại mốc hiệu chuẩn accelerometer ban đầu. Công cụ fit sáu slope trong hệ Sensor, từ residual của accelerometer so với vector trọng lực tham chiếu và gyro thô khi gá đứng yên. Báo cáo có SHA-256 của bốn CSV và chỉ số trên từng phiên kiểm định. Tham số `--physical-captures` là xác nhận nguồn dữ liệu của người đo.
+
+   ~~~sh
+   python tools/fit_imu_temperature.py --sensor TOWER-01 --physical-captures --reference-c 25 --fit-heating fit-heat/imu.csv --fit-cooling fit-cool/imu.csv --check-heating check-heat/imu.csv --check-cooling check-cool/imu.csv --out thermal-candidate.json
+   ~~~
+
+3. `commissioning_candidate` chỉ đủ điều kiện để thử nghiệm tiếp. Dùng bản build nghiệm thu riêng với `kEnableTemperatureCompensation = true`, ghi lệnh `IMU THERMAL …` trong báo cáo, rồi khởi động lại và kiểm tra `IMU STATUS` có `thermalProfile=loaded`. Lệnh `IMU THERMAL CLEAR` xóa hồ sơ cho lần boot sau. Mỗi profile chỉ hoạt động với cấu hình accelerometer và trục khớp khi ghi. Hồ sơ không tự sao chép sang bo khác.
+4. So sánh đầu ra **sau lọc** khi bật/tắt trên các phiên mới. Chạy tăng và giảm nhiệt khi gá đứng yên ít nhất hai lượt, thử 72 giờ và thử nghiêng chậm lẫn bước nghiêng ở các mức nhiệt giống nhau. So sánh MAE, RMSE, sai số cực đại, độ trôi, độ lệch chuẩn, đỉnh-đỉnh, đáp ứng bước và độ phủ dữ liệu trên cùng tư thế. Giữ bản tắt nếu góc tuyệt đối hoặc đáp ứng chuyển động suy giảm. Hồ sơ accelerometer mới làm baseline cũ không tương thích, nhưng vẫn giữ bản ghi cũ trong NVS cho đến khi bạn chủ động **Clear**.

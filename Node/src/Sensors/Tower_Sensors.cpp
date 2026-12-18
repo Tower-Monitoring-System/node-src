@@ -185,6 +185,7 @@ void TowerSensors::handleImuCommand() {
                   sample.imuTemperatureC, sample.gyroBiasTemperatureC,
                   confirmed ? baseline.temperatureC : NAN, confirmed ? baseline.minTemperatureC : NAN,
                   confirmed ? baseline.maxTemperatureC : NAN);
+    Serial.printf("[IMU] thermalProfile=%s\n", sample.temperatureProfileLoaded ? "loaded" : "inactive");
   } else if (strcmp(_imuCommand, "IMU MOUNT ON") == 0) {
     _mountTrace = true;
     _mountLine = kMountLineCount;
@@ -192,6 +193,19 @@ void TowerSensors::handleImuCommand() {
     _mountRequestedAt = millis();
   } else if (strcmp(_imuCommand, "IMU MOUNT OFF") == 0) {
     _mountTrace = false;
+  } else if (strcmp(_imuCommand, "IMU THERMAL CLEAR") == 0) {
+    Serial.println(_mpu.removeTemperatureProfile() ? "[IMU] Thermal profile cleared; reboot to apply" :
+                   "[IMU] Thermal profile clear failed");
+  } else if (strncmp(_imuCommand, "IMU THERMAL ", 12) == 0) {
+    imu::TemperatureProfile profile;
+    char extra;
+    const int fields = sscanf(_imuCommand + 12, "%f %f %f %f %f %f %f %f %f %c",
+                              &profile.minC, &profile.referenceC, &profile.maxC,
+                              &profile.accelGPerC.x, &profile.accelGPerC.y, &profile.accelGPerC.z,
+                              &profile.gyroDpsPerC.x, &profile.gyroDpsPerC.y, &profile.gyroDpsPerC.z, &extra);
+    Serial.println(fields == 9 && _mpu.storeTemperatureProfile(profile) ?
+                   "[IMU] Thermal profile saved; reboot to apply" :
+                   "[IMU] Thermal profile disabled, invalid or not saved");
   } else if (strncmp(_imuCommand, "IMU ACC ", 8) == 0) {
     imu::AccelCalibration a;
     char extra;
@@ -238,15 +252,14 @@ void TowerSensors::serviceMountTrace(uint32_t now) {
                         unsigned(cal.gyroConfirmed), unsigned(!cal.accel.crossAxis.empty()));
       break;
     case 1: {
-      const auto sensor = accelValid ? cal.accel.apply(sample.accelerationG) : missing;
+      const auto sensor = accelValid ? cal.acceleration(sample) : missing;
       length = formatMountVector(line, sizeof(line), seq, "A[g]", 6, registersRead ? sample.accelerationG : missing,
                                  sensor, kMounting.apply(sensor));
       break;
     }
     case 2: {
       const imu::Vec3 raw = registersRead ? sample.gyroDps : missing;
-      const imu::Vec3 bias = cal.gyroConfirmed ? cal.gyroBiasDps : imu::Vec3{};
-      const imu::Vec3 sensor = gyroValid ? imu::Vec3{raw.x - bias.x, raw.y - bias.y, raw.z - bias.z} : missing;
+      const imu::Vec3 sensor = gyroValid ? (cal.gyroConfirmed ? cal.gyroscope(sample) : raw) : missing;
       length = formatMountVector(line, sizeof(line), seq, "G[dps]", 3, raw, sensor, kMounting.apply(sensor));
       break;
     }

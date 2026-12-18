@@ -113,8 +113,8 @@ void BaselineCapture::observe(const imu::Sample& sample, const Inclination& filt
     rejectSample(BaselineState::InvalidSample);
     return;
   }
-  const Vec3 accel = kMounting.apply(cal.accel.apply(sample.accelerationG));
-  const auto gyro = subtract(sample.gyroDps, cal.gyroBiasDps);
+  const Vec3 accel = kMounting.apply(cal.acceleration(sample));
+  const auto gyro = cal.gyroscope(sample);
   const auto direction = imu::tilt::normalized(accel);
   if (!imu::finite(gyro) || !imu::tilt::hasDirection(direction)) {
     rejectSample(BaselineState::InvalidSample);

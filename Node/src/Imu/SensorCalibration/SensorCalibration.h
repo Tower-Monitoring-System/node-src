@@ -20,11 +20,23 @@ struct AccelCalibration {
   Vec3 apply(Vec3 raw) const;
 };
 
+struct TemperatureProfile {
+  Vec3 accelGPerC, gyroDpsPerC; // Sensor axes, before accelerometer scale and axis mapping.
+  float minC = 0, referenceC = 0, maxC = 0;
+
+  bool valid() const;
+  float boundedTemperature(float temperatureC) const;
+};
+
 struct CalibrationData {
   AccelCalibration accel;
   Vec3 gyroBiasDps;
   bool accelConfirmed = false, gyroConfirmed = false;
   float gyroBiasTemperatureC = NAN;
+  TemperatureProfile thermal{};
+
+  Vec3 acceleration(const Sample& sample) const;
+  Vec3 gyroscope(const Sample& sample) const;
 };
 
 enum class CalibrationState : uint8_t {

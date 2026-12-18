@@ -6,7 +6,7 @@
 namespace imu {
 namespace {
 
-constexpr char kNamespace[] = "imu-cal", kKey[] = "coefficients";
+constexpr char kNamespace[] = "imu-cal", kKey[] = "coefficients", kTemperatureKey[] = "thermal";
 constexpr uint32_t kDiagonalVersion = 1, kMatrixVersion = 2, kAccelFlag = 1, kGyroFlag = 2;
 
 struct Coefficients {
@@ -31,6 +31,15 @@ static_assert(sizeof(DiagonalRecord) == 52 && offsetof(DiagonalRecord, checksum)
 static_assert(sizeof(MatrixRecord) == 76 && offsetof(MatrixRecord, checksum) == 72,
               "Unexpected matrix NVS record layout");
 
+struct TemperatureRecord {
+  uint32_t version, frame;
+  TemperatureProfile profile;
+  uint32_t checksum;
+};
+static_assert(sizeof(TemperatureRecord) == 48 && offsetof(TemperatureRecord, checksum) == 44,
+              "Unexpected thermal NVS record layout");
+constexpr uint32_t kTemperatureVersion = 1;
+
 template <typename Record>
 uint32_t crc(const Record& record) {
   const auto* bytes = reinterpret_cast<const uint8_t*>(&record);
@@ -52,13 +61,13 @@ bool readRecord(Preferences& prefs, Record& record, uint32_t version) {
 }
 
 template <typename Record>
-bool saveRecord(Preferences& prefs, Record record) {
+bool saveRecord(Preferences& prefs, Record record, const char* key = kKey) {
   record.checksum = crc(record);
   Record previous{};
-  if (prefs.getBytesLength(kKey) == sizeof(previous) &&
-      prefs.getBytes(kKey, &previous, sizeof(previous)) == sizeof(previous) &&
+  if (prefs.getBytesLength(key) == sizeof(previous) &&
+      prefs.getBytes(key, &previous, sizeof(previous)) == sizeof(previous) &&
       memcmp(&record, &previous, sizeof(record)) == 0) return true;
-  return prefs.putBytes(kKey, &record, sizeof(record)) == sizeof(record);
+  return prefs.putBytes(key, &record, sizeof(record)) == sizeof(record);
 }
 
 } // namespace
@@ -103,6 +112,28 @@ bool writeCalibration(const CalibrationData& data) {
   // One record per profile keeps coefficients and CRC in the same NVS write.
   if (matrix) return saveRecord(prefs, MatrixRecord{record, data.accel.crossAxis, 0});
   return saveRecord(prefs, DiagonalRecord{record, 0});
+}
+
+bool readTemperatureProfile(uint32_t frame, TemperatureProfile& profile) {
+  Preferences prefs;
+  TemperatureRecord record{};
+  if (!prefs.begin(kNamespace, true) || prefs.getBytesLength(kTemperatureKey) != sizeof(record) ||
+      prefs.getBytes(kTemperatureKey, &record, sizeof(record)) != sizeof(record) ||
+      record.version != kTemperatureVersion || record.frame != frame ||
+      record.checksum != crc(record) || !record.profile.valid()) return false;
+  profile = record.profile;
+  return true;
+}
+
+bool writeTemperatureProfile(uint32_t frame, const TemperatureProfile& profile) {
+  Preferences prefs;
+  return profile.valid() && prefs.begin(kNamespace) &&
+         saveRecord(prefs, TemperatureRecord{kTemperatureVersion, frame, profile, 0}, kTemperatureKey);
+}
+
+bool clearTemperatureProfile() {
+  Preferences prefs;
+  return prefs.begin(kNamespace) && (!prefs.isKey(kTemperatureKey) || prefs.remove(kTemperatureKey));
 }
 
 } // namespace imu

@@ -13,6 +13,12 @@ bool sameAccelerometer(const imu::AccelCalibration& a, const imu::AccelCalibrati
   return a.offsetG.x == b.offsetG.x && a.offsetG.y == b.offsetG.y && a.offsetG.z == b.offsetG.z &&
          a.scale.x == b.scale.x && a.scale.y == b.scale.y && a.scale.z == b.scale.z && a.crossAxis == b.crossAxis;
 }
+imu::CalibrationData readNodeCalibration() {
+  imu::CalibrationData restored;
+  if (imu::readCalibration(restored) && !restored.accel.crossAxis.empty())
+    restored.accelConfirmed = false;
+  return restored;
+}
 } // namespace
 
 static_assert(std::is_trivially_copyable<Snapshot>::value &&
@@ -21,13 +27,10 @@ static_assert(std::is_trivially_copyable<Snapshot>::value &&
 bool MpuSampler::begin(int8_t sda, int8_t scl) {
   if (driver_ || !snapshot_.begin() || !accelerometerCommands_.begin() || !mountReading_.begin() ||
       !maintenanceCommands_.begin() || !storageWrites_.begin() || !storageResults_.begin()) return false;
-  imu::CalibrationData restored;
-  if (imu::readCalibration(restored)) {
-    // Matrix profiles belong to the six-face lab path. Keep a measured legacy
-    // diagonal profile if present; an uncalibrated accelerometer stays unmarked.
-    if (!restored.accel.crossAxis.empty()) restored.accelConfirmed = false;
-    calibration_.load(restored);
-  }
+  auto restored = readNodeCalibration();
+  if (config::kEnableTemperatureCompensation)
+    imu::readTemperatureProfile(baselineFrame(restored), restored.thermal);
+  calibration_.load(restored);
   baselineFrame_ = baselineFrame(calibration_.data());
   BaselineRecord baseline;
   if (readBaseline(baseline)) baseline_.restore(baseline);
@@ -63,6 +66,13 @@ bool MpuSampler::requestAccelerometer(imu::AccelCalibration coefficients) {
     return false;
   return coefficients.crossAxis.empty() && coefficients.valid() && accelerometerCommands_.send(coefficients);
 }
+
+bool MpuSampler::storeTemperatureProfile(const imu::TemperatureProfile& profile) {
+  return config::kEnableTemperatureCompensation &&
+         imu::writeTemperatureProfile(baselineFrame(readNodeCalibration()), profile);
+}
+
+bool MpuSampler::removeTemperatureProfile() { return imu::clearTemperatureProfile(); }
 
 bool MpuSampler::requestMaintenance(MaintenanceCommand command) {
   if (!maintenance_.load(std::memory_order_acquire)) return false;
@@ -172,6 +182,7 @@ void MpuSampler::queueAccelerometerWrite(int64_t now) {
   pendingCalibration_ = calibration_.forStorage();
   pendingCalibration_.accel = requested;
   pendingCalibration_.accelConfirmed = true;
+  pendingCalibration_.thermal = {};
   state_ = CommandState::Saving;
   startStorage(Work::Accelerometer, now);
 }
@@ -274,7 +285,8 @@ void MpuSampler::run() {
     const Snapshot result{measured, now, skippedSlots, sequence, sample.status, calibration_.state(),
                           state_, connected, cal.accelConfirmed, gyroConfirmed, calibrating, canCalibrate,
                           baseline, controlRevision_, reset_, gyroSaveFailed_, canReset, sample.temperatureC,
-                          cal.gyroBiasTemperatureC, pending_ == Work::Gyro};
+                          cal.gyroBiasTemperatureC, pending_ == Work::Gyro,
+                          cal.thermal.maxC > cal.thermal.minC};
     snapshot_.publish(result);
   }
 }

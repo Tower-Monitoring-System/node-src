@@ -60,10 +60,17 @@ uint32_t baselineFrame(const imu::CalibrationData& calibration) {
   mix(uint32_t(config::kMountingX));
   mix(uint32_t(config::kMountingY));
   mix(uint32_t(config::kMountingZ));
-  for (float f : fields) {
+  const auto mixFloat = [&mix](float value) {
     uint32_t bits = 0;
-    if (f != 0) memcpy(&bits, &f, sizeof(bits));
+    if (value != 0) memcpy(&bits, &value, sizeof(bits));
     mix(bits);
+  };
+  for (float f : fields) mixFloat(f);
+  const auto& t = calibration.thermal;
+  if (t.accelGPerC.x != 0 || t.accelGPerC.y != 0 || t.accelGPerC.z != 0) {
+    mix(0x54484552u); // An accelerometer thermal correction changes the gravity reference.
+    const float offsets[] = {t.minC, t.referenceC, t.maxC, t.accelGPerC.x, t.accelGPerC.y, t.accelGPerC.z};
+    for (float offset : offsets) mixFloat(offset);
   }
   return h;
 }

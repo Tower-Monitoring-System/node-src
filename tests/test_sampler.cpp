@@ -1,4 +1,5 @@
 #include "MpuSampler.h"
+#include "BaselineStore.h"
 #include "SensorCalibration/CalibrationStore.h"
 #include <Preferences.h>
 #include <cassert>
@@ -31,6 +32,7 @@ void release(unsigned n) {
     const imu::AccelCalibration measured{{0, -.017f, 0}, {1, 1, 1}};
     if (n == 25) {
       assert(fresh && frame.connected && frame.accelConfirmed && !frame.gyroConfirmed);
+      assert(frame.temperatureProfileLoaded == config::kEnableTemperatureCompensation);
       assert(frame.inclination.valid() && fabsf(frame.inclination.absolute.roll - 7) < .02f);
       mock::failWrite = true;
       assert(active->requestAccelerometer(measured));
@@ -45,6 +47,7 @@ void release(unsigned n) {
       assert(frame.command == nodeimu::CommandState::Saved);
       assert(frame.accelConfirmed && !frame.gyroConfirmed && !frame.inclination.valid());
       assert(!frame.calibrating && frame.calibration == imu::CalibrationState::Idle);
+      assert(!frame.temperatureProfileLoaded);
       assert(frame.inclination.state == nodeimu::InclinationState::WarmingUp);
     }
     if (n == 45) {
@@ -191,10 +194,12 @@ int main() {
   assert(!node.snapshot(stale));
   nodeimu::MountReading expired;
   assert(!node.takeMountReading(expired));
+  const imu::TemperatureProfile profile{{}, {.01f,0,0}, 25, 36.53f, 40};
+  assert(imu::writeTemperatureProfile(nodeimu::baselineFrame(known), profile));
   active = &rebooted;
   assert(rebooted.begin(18, 19));
   simulate();
-  assert(mock::nvsWrites == 4); // Initial coefficients, confirmed gyro, explicit reset and updated accelerometer.
+  assert(mock::nvsWrites == 5); // Coefficients, gyro, reset, test profile, and updated accelerometer.
   for (const auto& record : earlierRecords) assert(mock::nvs.at(record.first) == record.second);
   imu::CalibrationData stored;
   assert(imu::readCalibration(stored) && stored.accel.offsetG.y == -.017f);

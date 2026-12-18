@@ -37,20 +37,26 @@ def profile_input(profile):
 
 
 def compare(options, profile, output, build_root):
-    variants = {"current": IMU}
+    variants = {"current": (IMU, [], [])}
     if options.before_repo:
-        variants = {"before": options.before_repo.resolve() / "Node/src/Imu", **variants}
+        variants = {"before": (options.before_repo.resolve() / "Node/src/Imu", ["-DNODE_ENV_LEGACY"], []),
+                    **variants}
+    if options.simulate_compensation:
+        variants["fixture_compensated"] = (IMU, [], ["--fixture-compensation"])
     runs = {}
-    for name, imu in variants.items():
-        runner = TESTS / "benchmark_environment.cpp"
-        binary, env = build(options.cxx, build_root, name,
-                            [runner, imu / "BaselineCapture.cpp", imu / "BaselineStore.cpp", *pipeline_sources(imu)],
-                            imu)
+    compiled = {}
+    for name, (imu, flags, args) in variants.items():
+        if imu not in compiled:
+            runner = TESTS / "benchmark_environment.cpp"
+            compiled[imu] = build(options.cxx, build_root, name,
+                                  [*flags, runner, imu / "BaselineCapture.cpp", imu / "BaselineStore.cpp",
+                                   *pipeline_sources(imu)], imu)
+        binary, env = compiled[imu]
         runs[name] = {}
         for scenario in ("thermal", "soak"):
             trace = output / f"{name}-{scenario}.csv"
             run = subprocess.run(
-                [binary, scenario, str(options.hours), str(options.seed), trace],
+                [binary, scenario, str(options.hours), str(options.seed), trace, *args],
                 input=profile_input(profile), capture_output=True, text=True, check=True, env=env,
             )
             records = [json.loads(line) for line in run.stdout.splitlines()]
@@ -74,6 +80,8 @@ def main():
     parser.add_argument("--before-repo", type=Path, help="Optional pre-change node-src source snapshot")
     parser.add_argument("--hours", type=int, default=72, choices=range(1, 73), metavar="[1-72]")
     parser.add_argument("--seed", type=int, default=302055)
+    parser.add_argument("--simulate-compensation", action="store_true",
+                        help="Add a test-only profile using the synthetic model's known slopes")
     parser.add_argument("--out", type=Path, default=Path("node-environment-benchmark"))
     options = parser.parse_args()
     if not 0 <= options.seed <= 0xFFFFFFFF:
@@ -94,6 +102,8 @@ def main():
         "scope": ("No ACC6 fit. Full-rate discrete sensor model. Upstream warm-up drift capped at 120 seconds. "
                   "I2C faults are input status injections. One estimator reset revokes gyro confirmation at 36 h. "
                   "Host wall time and estimator object size are not MCU timing, heap or watchdog results."),
+        "fixture_compensation": "Known model slopes, test-only and not eligible for device deployment."
+                                if options.simulate_compensation else None,
         "runs": runs,
     }
     target = output / "environment.json"

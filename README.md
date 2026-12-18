@@ -42,3 +42,7 @@ The LM35 on GPIO4 uses ADC2 at 0 dB and the battery divider on GPIO27 uses ADC2 
 Run the host regressions with `python tests/run_tests.py` and the dashboard test with `node tests/test_dashboard.js <chromium>`. The firmware uses the ESP32 WROOM build target `arduino-cli compile --fqbn esp32:esp32:esp32 --warnings all Node`.
 
 The [absolute angle report](tests/BENCHMARK_REPORT.md) covers the 65-pair replay and temperature/long-duration simulations. For measured UART, temperature and TOPCON data, follow the [field verification and capture procedure](docs/MPU6050_FIELD_VERIFICATION.md).
+
+### MPU6050 thermal commissioning
+
+Production thermal compensation is disabled pending independent field data. The fitter consumes raw stationary heat/cool captures and evaluates a separate pair of measured sessions. The commissioning path supports a versioned, CRC-checked NVS profile in sensor axes. [Capture, fit and validate a profile](docs/MPU6050_FIELD_VERIFICATION.md#build-an-mpu6050-thermal-profile)

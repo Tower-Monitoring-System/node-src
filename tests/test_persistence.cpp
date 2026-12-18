@@ -84,5 +84,37 @@ int main() {
   mock::failWrite = false;
   assert(writeCalibration(expected) && coefficients.size() == 52);
   assert(readCalibration(restored) && restored.accel.crossAxis.empty());
-  std::puts("Six-face cross-axis correction, legacy/matrix NVS, CRC and failed write rollback passed");
+  TemperatureProfile profile{{.0002f,-.0001f,.0003f}, {.02f,-.01f,.015f}, 25, 27, 40};
+  TemperatureProfile recovered;
+  assert(profile.valid() && writeTemperatureProfile(41, profile));
+  const auto wroteProfile = mock::nvsWrites;
+  assert(writeTemperatureProfile(41, profile) && mock::nvsWrites == wroteProfile);
+  assert(!readTemperatureProfile(42, recovered) && readTemperatureProfile(41, recovered));
+  restored.thermal = recovered;
+  assert(boot.load(restored) && !boot.data().gyroConfirmed);
+  assert(boot.data().thermal.referenceC == 27 && boot.data().thermal.gyroDpsPerC.z == .015f);
+
+  Sample sample;
+  sample.accelerationG = {.1f,.2f,.9f};
+  sample.gyroDps = {.5f,.4f,-.2f};
+  sample.temperatureC = 35;
+  const auto expectedAccel = restored.accel.apply({.1f-.0002f*8,.2f+.0001f*8,.9f-.0003f*8});
+  assert(fabsf(restored.acceleration(sample).x - expectedAccel.x) < 1e-6f);
+  assert(fabsf(restored.gyroscope(sample).x - (.5f-.22f-.02f*7)) < 1e-6f);
+  sample.temperatureC = 44;
+  const auto boundedCorrection = restored.acceleration(sample);
+  sample.temperatureC = 40;
+  assert(restored.acceleration(sample).x == boundedCorrection.x);
+  sample.temperatureC = NAN;
+  assert(restored.acceleration(sample).y == restored.accel.apply(sample.accelerationG).y);
+
+  mock::failWrite = true;
+  profile.referenceC = 30;
+  assert(!writeTemperatureProfile(41, profile) && readTemperatureProfile(41, recovered) && recovered.referenceC == 27);
+  mock::failWrite = false;
+  mock::nvs.at("imu-cal/thermal")[10] ^= 1;
+  assert(!readTemperatureProfile(41, recovered) && readCalibration(restored));
+  assert(clearTemperatureProfile() && !readTemperatureProfile(41, recovered));
+  assert(readCalibration(restored) && restored.thermal.maxC == restored.thermal.minC);
+  std::puts("Calibration and thermal NVS, frame/CRC checks, fallback and write rollback passed");
 }

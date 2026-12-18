@@ -149,3 +149,23 @@ Các bài kiểm thử host riêng mô phỏng mất nguồn trong lúc Calibrat
 - `MpuSampler.cpp/.h` trở lại luồng gia tốc kế sau khi mất kết nối hoàn toàn và bảo vệ bản ghi baseline đã lưu nếu cấu hình hiệu chuẩn thay đổi. `MaintenanceDashboard.cpp` và `DashboardPage.h` hiển thị trạng thái không tương thích và giữ thao tác Clear có xác nhận.
 - `NodeLoRaManager.cpp/.h` chốt snapshot khi AUX cho phép gửi và giữ nguyên nội dung gói trong một giao dịch ACK. Gói mang góc bị bỏ lượt gửi lại sau gián đoạn MPU6050. ACK cũ không thể kết thúc chu kỳ chưa gửi.
 - `test_baseline.cpp`, `test_sampler.cpp`, `test_node_loop.cpp` và `test_dashboard.js` kiểm chứng hồi quy trên máy tính. Các `benchmark*.cpp/.py` chạy kiểm định theo cặp, theo từng mẫu và theo thời gian ảo. `tools/capture_mpu6050.py` cùng `test_capture_mpu6050.py` ghi và phát lại log UART để đối chiếu với cửa sổ đo độc lập.
+
+## Kiểm tra đường bù nhiệt tuyến tính
+
+Không tìm thấy chuỗi đo thực nghiệm theo từng trục có thể dùng để fit. Bộ CSV trong thư mục bài báo do `generate_supplement.py` tạo và chỉ chứa góc. Bản build mặc định giữ `kEnableTemperatureCompensation = false`. Hồ sơ chỉ được thử bằng các phiên đo thật độc lập theo [hướng dẫn thu log](../docs/MPU6050_FIELD_VERIFICATION.md#build-an-mpu6050-thermal-profile).
+
+~~~sh
+python tests/benchmark_environment.py --before-repo /path/to/9109e0d --simulate-compensation --out thermal-results
+~~~
+
+Seed `302055`, 12.960.000 vị trí mẫu trong 72 giờ cho mỗi biến thể. Bản tắt bù nhiệt cho tất cả chỉ số và thời điểm phục hồi giống `9109e0d`. Chỉ nhánh `fixture_compensated` trong chương trình benchmark dùng các slope đã biết của mô hình tổng hợp, nhờ vậy kiểm tra được đúng dấu và đúng tham chiếu nhiệt độ. Những slope này không được ghi vào firmware hoặc NVS thiết bị.
+
+| Góc | MAE trước → mô phỏng có bù | RMSE trước → mô phỏng có bù | Max trước → mô phỏng có bù | Đỉnh–đỉnh trước → mô phỏng có bù |
+| --- | ---: | ---: | ---: | ---: |
+| Roll X | 0,36846 → 0,32459° | 0,36958 → 0,32487° | 0,46963 → 0,39475° | 0,61230 → 0,55203° |
+| Pitch Y | 0,52703 → 0,46599° | 0,52838 → 0,46618° | 0,64691 → 0,53125° | 0,23955 → 0,13160° |
+| Spatial Tilt Z | 0,60082 → 0,52846° | 0,60293 → 0,52909° | 0,75939 → 0,61223° | 0,63154 → 0,50878° |
+
+Trong lượt làm nóng thứ hai, RMSE X/Y/Z giảm từ 0,36867°/0,52590°/0,62047° xuống 0,32431°/0,46392°/0,54522°. Trong lượt hạ nhiệt thứ hai, RMSE giảm từ 0,36916°/0,52826°/0,62248° xuống 0,32456°/0,46600°/0,54685°. Báo cáo JSON chứa MAE, RMSE, cực đại và slope theo giờ cho từng pha tăng, giảm và mốc vận hành. Đỉnh–đỉnh toàn phiên bao gồm cả chuyển động được đưa vào mô hình, còn so sánh riêng pha nhiệt dùng tư thế cố định.
+
+Bước nghiêng 0,50° vẫn đạt 90% sau 0,36 giây. Thay đổi chậm 0,30° trên X và 0,20° trên Y cho 0,30475°/0,19955° ở bản tắt và 0,30466°/0,19949° ở nhánh bù mô phỏng, đo tại cùng nhiệt độ. Hai nhánh giữ 99,9655% đầu ra hữu hạn, baseline 1.500 mẫu và cùng số khung khôi phục. Sai số tuyệt đối vẫn vượt cả ba mục tiêu. Chưa có căn cứ xác nhận bù nhiệt trên bo thật.

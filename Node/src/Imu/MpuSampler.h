@@ -30,6 +30,7 @@ struct Snapshot {
   bool gyroSaveFailed = false, canReset = false;
   float imuTemperatureC = NAN, gyroBiasTemperatureC = NAN;
   bool calibrationPendingSave = false;
+  bool temperatureProfileLoaded = false;
 
   bool canStartBaseline() const {
     return connected && gyroConfirmed && !calibrating && !baseline.active() &&
@@ -57,6 +58,9 @@ class MpuSampler {
   bool begin(int8_t sda, int8_t scl);
   bool snapshot(Snapshot& result) const;
   bool requestAccelerometer(imu::AccelCalibration coefficients);
+  // Maintenance UART stages the profile for the next boot.
+  bool storeTemperatureProfile(const imu::TemperatureProfile& profile);
+  bool removeTemperatureProfile();
   bool requestMaintenance(MaintenanceCommand command);
   void setMaintenance(bool enabled) { maintenance_.store(enabled, std::memory_order_release); }
   void serviceStorage();

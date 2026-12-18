@@ -83,9 +83,45 @@ Vec3 AccelCalibration::apply(Vec3 v) const {
           diagonal.z + crossAxis.zx * delta.x + crossAxis.zy * delta.y};
 }
 
+bool TemperatureProfile::valid() const {
+  if (!isfinite(minC) || !isfinite(referenceC) || !isfinite(maxC) ||
+      minC < -40.0f || maxC > 85.0f || minC > referenceC || referenceC > maxC || maxC - minC < 5.0f)
+    return false;
+  // Reject implausibly large full-range corrections. These are validation limits, not coefficients.
+  const float span = maxC - minC;
+  return bounded(accelGPerC, 0.10f / span) && bounded(gyroDpsPerC, config::kCalibrationMaxBiasDps / span)
+      && (magnitude(accelGPerC) > 0 || magnitude(gyroDpsPerC) > 0);
+}
+
+float TemperatureProfile::boundedTemperature(float temperatureC) const {
+  return fminf(maxC, fmaxf(minC, temperatureC));
+}
+
+Vec3 CalibrationData::acceleration(const Sample& sample) const {
+  Vec3 raw = sample.accelerationG;
+  // Stop increasing the correction outside the measured range without clamping the measurement.
+  if (thermal.maxC > thermal.minC && isfinite(sample.temperatureC)) {
+    const float delta = thermal.boundedTemperature(sample.temperatureC) - thermal.referenceC;
+    raw = subtract(raw, scaled(thermal.accelGPerC, delta));
+  }
+  return accel.apply(raw);
+}
+
+Vec3 CalibrationData::gyroscope(const Sample& sample) const {
+  Vec3 rate = subtract(sample.gyroDps, gyroBiasDps);
+  // Calibrate stores the observed bias at its own mean die temperature, not at referenceC.
+  if (thermal.maxC > thermal.minC && isfinite(sample.temperatureC) &&
+      gyroBiasTemperatureC >= thermal.minC && gyroBiasTemperatureC <= thermal.maxC) {
+    const float delta = thermal.boundedTemperature(sample.temperatureC) - gyroBiasTemperatureC;
+    rate = subtract(rate, scaled(thermal.gyroDpsPerC, delta));
+  }
+  return rate;
+}
+
 bool SensorCalibration::load(const CalibrationData& calibration) {
   if (calibration.accelConfirmed && !calibration.accel.valid()) return false;
   data_ = calibration;
+  if (!data_.thermal.valid()) data_.thermal = {};
   if (!data_.accelConfirmed) data_.accel = {};
   storedGyro_ = calibration.gyroConfirmed && isfinite(calibration.gyroBiasTemperatureC) &&
                 bounded(calibration.gyroBiasDps, config::kCalibrationMaxBiasDps);
@@ -211,7 +247,7 @@ bool SensorCalibration::update(const Sample& sample, uint32_t skipped) {
   if (!bounded(sample.gyroDps, config::kCalibrationMaxBiasDps))
     return reject(CalibrationIssue::BiasRange, CalibrationState::SampleRejected, true);
 
-  const Vec3 a = data_.accel.apply(sample.accelerationG);
+  const Vec3 a = data_.acceleration(sample);
   const Vec3 g = sample.gyroDps;
   const float norm = magnitude(a);
   if (!finite(a) || fabsf(norm - 1) > config::kCalibrationGravityToleranceG)

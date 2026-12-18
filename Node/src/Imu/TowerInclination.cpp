@@ -41,7 +41,7 @@ Inclination TowerInclination::update(const imu::Sample& sample, const imu::Calib
 
 void TowerInclination::updateGravity(const imu::Sample& sample, const imu::CalibrationData& calibration,
                                     int64_t elapsed, bool gap, bool briefGap, Inclination& out) {
-  const Vec3 a = kMounting.apply(calibration.accel.apply(sample.accelerationG));
+  const Vec3 a = kMounting.apply(calibration.acceleration(sample));
   const float norm = imu::magnitude(a);
   if (!isfinite(norm) || fabsf(norm - 1.0f) > config::kGravityToleranceG) {
     complementary_.reset();
@@ -76,9 +76,7 @@ void TowerInclination::updateGravity(const imu::Sample& sample, const imu::Calib
   if (useComplementary_) {
     if (gap) complementary_.reset();
     if (calibration.gyroConfirmed && sample.status == imu::SampleStatus::Valid) {
-      const auto& bias = calibration.gyroBiasDps;
-      const auto& raw = sample.gyroDps;
-      const Vec3 rate{raw.x - bias.x, raw.y - bias.y, raw.z - bias.z};
+      const Vec3 rate = calibration.gyroscope(sample);
       constexpr float minRate = config::kComplementaryMinRateDps;
       const float speed2 = rate.x * rate.x + rate.y * rate.y + rate.z * rate.z;
       // Near stationarity, bypass the gyro to avoid integrating residual bias ahead of Kalman.
