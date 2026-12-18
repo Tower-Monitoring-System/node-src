@@ -3,7 +3,6 @@
 #include "MaintenanceConfig.h"
 #include <Arduino.h>
 #include <WiFi.h>
-#include <esp_random.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -36,18 +35,11 @@ bool MaintenanceDashboard::start() {
   if (radioOn_) return false;
   char ssid[32];
   snprintf(ssid, sizeof(ssid), "%s-%02u", kApSsidPrefix, unsigned(nodeId_));
-  char generated[19]{};
-  const char* password = kApPassword;
-  if (!*password) {
-    constexpr char alphabet[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    for (size_t i = 0; i < sizeof(generated) - 1; ++i) generated[i] = alphabet[esp_random() & 31u];
-    password = generated;
-  }
   const IPAddress ip(192, 168, 4, 1);
   WiFi.persistent(false);
   radioOn_ = true;
   if (!WiFi.mode(WIFI_AP) || !WiFi.softAPConfig(ip, ip, IPAddress(255, 255, 255, 0)) ||
-      !WiFi.softAP(ssid, password, 1, false, 2)) {
+      !WiFi.softAP(ssid, kApPassword, 1, false, 2)) {
     stop();
     Serial.println("[WEB] AP start failed");
     return false;
@@ -77,7 +69,6 @@ bool MaintenanceDashboard::start() {
   }
   sampler_.setMaintenance(true);
   Serial.printf("[WEB] %s | http://192.168.4.1\n", ssid);
-  if (generated[0]) Serial.printf("[WEB] Temporary password: %s\n", generated);
   return true;
 }
 

@@ -29,7 +29,7 @@ OLED and LoRa v1 use X for roll and Y for legacy pitch. LoRa Z carries gyro-rela
 ## Commission the baseline over the maintenance dashboard
 
 1. Fix the enclosure on the tower. Hold the GPIO23 button for 2 seconds to turn on the access point. A short press still wakes the OLED.
-2. Connect to `Tower-Node-01` for Node ID 1 and open `http://192.168.4.1`. Configure the SSID prefix and an optional private passphrase in [MaintenanceConfig.h](Node/src/WebDashboard/MaintenanceConfig.h). With the empty default, a temporary password is printed to Serial at 115200 each time the AP starts.
+2. Connect to `Tower-Node-01` for Node ID 1 and open `http://192.168.4.1`. Edit the SSID prefix and fixed AP passphrase in [MaintenanceConfig.h](Node/src/WebDashboard/MaintenanceConfig.h), then rebuild and flash the Node.
 3. Run **Calibrate** when available and hold the Node still until **Set baseline** becomes enabled. A valid gyro bias is required. The accelerometer can use its existing calibration or the default correction.
 4. Select **Set baseline**. The sampler checks calibrated raw acceleration, gyro rate and dispersion and accepts distinct, valid readings for about 30 s, or 1,500 samples at 50 Hz. **Cancel** can stop capture before the flash write. Motion, a long sample gap or leaving maintenance mode also aborts capture. A completed NVS write is required before the new reference is confirmed.
 5. Copy the confirmed Apps Script values. If HTTP prevents Clipboard API access, the copy button selects the exact values for manual copy. Baseline Z is the gyro-relative yaw at capture and is for diagnostics. LoRa continues to use its existing absolute X/Y and gyro-relative Z conventions.

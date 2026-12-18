@@ -45,7 +45,6 @@ progress{width:min(100%,320px);height:12px;accent-color:var(--accent)}
 </head>
 <body>
 <header><div class="head">
-  <h1>Tower Node</h1>
   <div class="meta"><span id="status">Connecting</span><strong id="state">Waiting for data</strong></div>
 </div></header>
 <main>
