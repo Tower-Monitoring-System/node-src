@@ -318,7 +318,8 @@ void TowerSensors::updateLm35(uint32_t now) {
     }
   }
 
-  if (now - _lastLm35ValidAt >=
+  // Invalidate once so fresh readings can form the recovery window.
+  if (_data.temperatureValid && now - _lastLm35ValidAt >=
       TowerSensorConfig::LM35_INVALID_TIMEOUT_MS) {
     _data.temperatureValid = false;
     _data.temperatureCelsius = NAN;

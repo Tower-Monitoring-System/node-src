@@ -89,7 +89,10 @@ void onRelease(unsigned slot) {
     mock::adcMilliVolts[LM35_PIN] = 1000; // LM35 fault.
     mpuWire.available = false;
   }
-  if (slot == 650) mpuWire.available = true;
+  if (slot == 650) {
+    mpuWire.available = true;
+    mock::adcMilliVolts[LM35_PIN] = 384;
+  }
   if (slot == 745) mock::serialInput += "IMU MOUNT ON\n";
   if (slot == 750) mock::serialInput += "IMU ACC6 1 0 0\n";
   if (slot == 755) {
@@ -121,7 +124,10 @@ void onRelease(unsigned slot) {
     assert(!data.orientationValid && isnan(test::display.x) && isnan(test::display.y));
     assert(digitalRead(OVERHEAT_RELAY_PIN) == HIGH);
   }
-  if (slot == 740) assert(data.orientationValid && fabsf(test::display.x - 5) < .02f);
+  if (slot == 740) {
+    assert(data.orientationValid && fabsf(test::display.x - 5) < .02f);
+    assert(data.temperatureValid && fabsf(test::display.temperature - 33.52f) < .02f);
+  }
   if (slot == 754) {
     imu::CalibrationData stored;
     assert(!imu::readCalibration(stored));
