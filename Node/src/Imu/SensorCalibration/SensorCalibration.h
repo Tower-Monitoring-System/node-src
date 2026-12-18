@@ -66,7 +66,7 @@ class SensorCalibration {
   CalibrationDiagnostics diagnostics_;
   int64_t startedUs_ = 0, lastSampleUs_ = 0, lastFrameUs_ = 0;
   Vec3 gravityAnchor_, gyroAnchor_, levelGravity_;
-  bool clockStarted_ = false, storedGyro_ = false, levelling_ = false;
+  bool sensorSeen_ = false, storedGyro_ = false, levelling_ = false;
   uint32_t lastSequence_ = 0;
   unsigned count_ = 0, missedInWindow_ = 0;
   SignalStatistics accel_[3], gyro_[3], segmentAccel_[3], segmentGyro_[3], temperature_;

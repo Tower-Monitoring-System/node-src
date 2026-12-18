@@ -93,7 +93,7 @@ bool SensorCalibration::load(const CalibrationData& calibration) {
     data_.gyroBiasDps = {};
     data_.gyroBiasTemperatureC = NAN;
   }
-  // A record is tied to the preceding sensor and temperature, so fusion waits for this boot's stationary measurement.
+  // Stored bias is provisional until confirmed by a new stationary measurement.
   data_.gyroConfirmed = false;
   return true;
 }
@@ -122,12 +122,13 @@ void SensorCalibration::interrupt() {
   }
 }
 
-void SensorCalibration::start(int64_t) {
+void SensorCalibration::start(int64_t nowUs) {
   interrupt();
   diagnostics_ = {};
   state_ = CalibrationState::WaitingSensor;
+  startedUs_ = nowUs;
   lastFrameUs_ = 0;
-  clockStarted_ = false;
+  sensorSeen_ = false;
   levelling_ = false;
 }
 
@@ -164,20 +165,17 @@ bool SensorCalibration::reject(CalibrationIssue issue, CalibrationState state, b
 }
 
 bool SensorCalibration::update(const Sample& sample, uint32_t skipped) {
-  if (!active()) return false;
-  const bool operational = sample.status == SampleStatus::Valid && finite(sample.gyroDps) &&
-                           finite(sample.accelerationG) && isfinite(sample.temperatureC);
-  if (!clockStarted_ && operational) {
-    clockStarted_ = true;
-    startedUs_ = sample.timeUs;
-  }
-  if (clockStarted_ && sample.timeUs >= startedUs_) diagnostics_.elapsedUs = sample.timeUs - startedUs_;
+  if (!active() || sample.timeUs < startedUs_) return false;
+  diagnostics_.elapsedUs = sample.timeUs - startedUs_;
   if (diagnostics_.elapsedUs >= config::kCalibrationTimeoutUs) {
     ++diagnostics_.events[static_cast<unsigned>(CalibrationIssue::Timeout)];
     if (diagnostics_.last == CalibrationIssue::None) diagnostics_.last = CalibrationIssue::Timeout;
     state_ = CalibrationState::Timeout;
     return false;
   }
+  const bool operational = sample.status == SampleStatus::Valid && finite(sample.gyroDps) &&
+                           finite(sample.accelerationG) && isfinite(sample.temperatureC);
+  sensorSeen_ = sensorSeen_ || operational;
   if (lastFrameUs_ && (sample.timeUs <= lastFrameUs_ || sample.sequence == lastSequence_)) {
     return reject(CalibrationIssue::Gap, CalibrationState::SampleRejected, false);
   }
@@ -204,7 +202,7 @@ bool SensorCalibration::update(const Sample& sample, uint32_t skipped) {
   }
   if (sample.status == SampleStatus::NotReady || sample.status == SampleStatus::I2cError) {
     return reject(sample.status == SampleStatus::I2cError ? CalibrationIssue::I2c : CalibrationIssue::Gap,
-                  clockStarted_ ? CalibrationState::SampleRejected : CalibrationState::WaitingSensor,
+                  sensorSeen_ ? CalibrationState::SampleRejected : CalibrationState::WaitingSensor,
                   ++missedInWindow_ > config::kCalibrationMaxMissesPerWindow);
   }
   if (missedInWindow_ > config::kCalibrationMaxMissesPerWindow) interrupt();

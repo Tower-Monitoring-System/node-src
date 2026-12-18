@@ -44,6 +44,7 @@ void release(unsigned n) {
     if (n == 35) {
       assert(frame.command == nodeimu::CommandState::Saved);
       assert(frame.accelConfirmed && !frame.gyroConfirmed && !frame.inclination.valid());
+      assert(!frame.calibrating && frame.calibration == imu::CalibrationState::Idle);
       assert(frame.inclination.state == nodeimu::InclinationState::WarmingUp);
     }
     if (n == 45) {
@@ -96,6 +97,15 @@ void release(unsigned n) {
     assert(fresh && frame.connected && frame.inclination.valid());
     assert(fabsf(frame.inclination.absolute.roll - 5) < .02f);
   }
+  if (n == 100) {
+    assert(fresh && frame.connected && !frame.calibrating && !frame.gyroConfirmed);
+    assert(frame.calibration == imu::CalibrationState::Idle && mock::nvsWrites == 1);
+    active->setMaintenance(true);
+  }
+  if (n == 110) {
+    assert(frame.canCalibrate && !frame.calibrating && !frame.gyroConfirmed);
+    assert(active->requestMaintenance(nodeimu::MaintenanceCommand::Calibrate));
+  }
   if (n == 2300) {
     assert(frame.gyroConfirmed && fabsf(frame.inclination.absolute.tilt - 5) < .02f);
     const auto& bytes = mock::nvs.at("imu-cal/coefficients");
@@ -112,15 +122,37 @@ void release(unsigned n) {
     assert(fresh && frame.skippedSlots == 2 && frame.inclination.valid());
     assert(fabsf(frame.inclination.absolute.roll - 7) < .02f);
   }
-  if (n == 2840) Wire.available = false;
+  if (n == 2832) assert(active->requestMaintenance(nodeimu::MaintenanceCommand::Calibrate));
+  if (n == 2840) {
+    assert(frame.calibrating && !active->requestAccelerometer({}));
+    Wire.available = false;
+  }
   if (n == 2844) {
     assert(fresh && !frame.connected && !frame.inclination.valid());
+    assert(!frame.calibrating && frame.calibration == imu::CalibrationState::Cancelled);
     Wire.available = true;
   }
   if (n == 2939) active->requestMountReading();
   if (n == 2940) {
     assert(fresh && frame.connected && frame.inclination.valid() && !frame.gyroConfirmed);
     assert(fabsf(frame.inclination.absolute.roll - 7) < .02f);
+    assert(!frame.calibrating && !frame.baseline.ready);
+  }
+  if (n == 5100) {
+    assert(frame.canCalibrate && !frame.calibrating && !frame.gyroConfirmed);
+    assert(mock::nvsWrites == 2);
+    Wire.registers[0x47] = 0x7f; Wire.registers[0x48] = 0xff; // No valid gyro frame before the deadline.
+    assert(active->requestMaintenance(nodeimu::MaintenanceCommand::Calibrate));
+  }
+  if (n == 11150) {
+    assert(frame.calibration == imu::CalibrationState::Timeout && frame.canCalibrate);
+    assert(!frame.calibrating && !frame.gyroConfirmed && !frame.baseline.ready);
+    assert(mock::nvsWrites == 2);
+    Wire.registers[0x47] = 0; Wire.registers[0x48] = 131;
+    assert(active->requestMaintenance(nodeimu::MaintenanceCommand::Calibrate));
+  }
+  if (n == 11151) {
+    assert(frame.calibrating);
     throw mock::EndSimulation{};
   }
 }

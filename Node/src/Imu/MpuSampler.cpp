@@ -52,7 +52,8 @@ bool MpuSampler::takeMountReading(MountReading& result) {
 
 bool MpuSampler::requestAccelerometer(imu::AccelCalibration coefficients) {
   Snapshot current;
-  if (snapshot_.peek(current) && (current.command == CommandState::Saving || current.baseline.active()))
+  if (snapshot_.peek(current) &&
+      (current.command == CommandState::Saving || current.calibrating || current.baseline.active()))
     return false;
   return coefficients.valid() && accelerometerCommands_.send(coefficients);
 }
@@ -76,7 +77,7 @@ void MpuSampler::serviceStorage() {
   if (calibrationWrites_.take(coefficients)) calibrationResults_.publish(imu::writeCalibration(coefficients));
 }
 
-void MpuSampler::applyStorageResult(int64_t now) {
+void MpuSampler::applyStorageResult() {
   bool saved = false;
   if (baselineResults_.take(saved)) baseline_.finishWrite(saved);
   if (!calibrationResults_.take(saved)) return;
@@ -84,7 +85,6 @@ void MpuSampler::applyStorageResult(int64_t now) {
     // A failed write leaves the running coefficients and the filter state intact.
     calibration_.load(pendingCalibration_);
     baselineFrame_ = baselineFrame(calibration_.data());
-    calibration_.start(now);
     inclination_.interrupt();
     gyroDirty_ = false;
   }
@@ -94,7 +94,7 @@ void MpuSampler::applyStorageResult(int64_t now) {
 }
 
 void MpuSampler::queueCalibrationWrite() {
-  if (pending_ != Work::None || baseline_.active()) return;
+  if (pending_ != Work::None || baseline_.active() || calibration_.active()) return;
   imu::AccelCalibration requested;
   if (accelerometerCommands_.take(requested)) {
     const auto& cal = calibration_.data();
@@ -119,11 +119,7 @@ void MpuSampler::queueCalibrationWrite() {
 
 void MpuSampler::updateMaintenance(const imu::Sample& sample, const Inclination& measured, int64_t now) {
   const bool enabled = maintenance_.load(std::memory_order_acquire);
-  if (!calibration_.active()) webCalibration_ = false;
-  if (!enabled && webCalibration_) {
-    calibration_.cancel();
-    webCalibration_ = false;
-  }
+  if (!enabled) calibration_.cancel();
 
   MaintenanceCommand command{};
   const bool requested = maintenanceCommands_.take(command) && enabled;
@@ -140,7 +136,6 @@ void MpuSampler::updateMaintenance(const imu::Sample& sample, const Inclination&
     if (command == MaintenanceCommand::Calibrate && connected_ && !calibrating) {
       calibration_.start(now);
       baseline_.cancel();
-      webCalibration_ = true;
     } else if (command == MaintenanceCommand::Baseline) {
       baseline_.start(now, connected_ && !calibrating && calibration_.data().gyroConfirmed);
     }
@@ -159,7 +154,6 @@ void MpuSampler::run() {
   TickType_t wake = xTaskGetTickCount();
   uint32_t sequence = 0, skippedSlots = 0;
   int64_t nextBusRetry = esp_timer_get_time() + config::kReconnectUs;
-  calibration_.start(esp_timer_get_time());
 
   for (;;) {
     vTaskDelayUntil(&wake, period);
@@ -170,7 +164,7 @@ void MpuSampler::run() {
     const bool mountRequested = mountRequested_.load(std::memory_order_relaxed) &&
                                 mountRequested_.exchange(false, std::memory_order_relaxed);
     const int64_t now = esp_timer_get_time();
-    applyStorageResult(now);
+    applyStorageResult();
     if (!busReady_ && now >= nextBusRetry) {
       busReady_ = driver_->begin();
       nextBusRetry = now + config::kReconnectUs;
@@ -179,13 +173,11 @@ void MpuSampler::run() {
     const bool connected = driver_->connected();
     if (connected_ && !connected) {
       inclination_.interrupt();
+      calibration_.cancel();
       const auto retained = calibration_.forStorage();
       calibration_.load(retained);
-      calibration_.start(now);
     }
     connected_ = connected;
-    if (calibration_.state() == imu::CalibrationState::Timeout) calibration_.start(now);
-    if (calibration_.active() && calibration_.update(sample, skipped)) gyroDirty_ = true;
     const auto& cal = calibration_.data();
     const auto measured = inclination_.update(sample, cal);
     if (mountRequested) {
@@ -195,6 +187,7 @@ void MpuSampler::run() {
     queueCalibrationWrite();
 
     updateMaintenance(sample, measured, esp_timer_get_time());
+    if (calibration_.active() && calibration_.update(sample, skipped)) gyroDirty_ = true;
     const auto baseline = baseline_.view(baselineFrame_);
     const bool calibrating = calibration_.active();
     const bool canCalibrate = connected && !calibrating && pending_ != Work::Accelerometer && !baseline.active();

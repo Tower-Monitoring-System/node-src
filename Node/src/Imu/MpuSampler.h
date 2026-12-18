@@ -67,7 +67,6 @@ class MpuSampler {
   TowerInclination inclination_;
   BaselineCapture baseline_;
   uint32_t baselineFrame_ = 0;
-  bool webCalibration_ = false;
   std::atomic<bool> maintenance_{false};
   Work pending_ = Work::None;
   imu::CalibrationData pendingCalibration_;
@@ -87,7 +86,7 @@ class MpuSampler {
 
   static void taskEntry(void* context);
   void run();
-  void applyStorageResult(int64_t now);
+  void applyStorageResult();
   void queueCalibrationWrite();
   void updateMaintenance(const imu::Sample& sample, const Inclination& measured, int64_t now);
 };

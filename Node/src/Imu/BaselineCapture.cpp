@@ -4,8 +4,8 @@ namespace nodeimu {
 namespace {
 using imu::Vec3;
 constexpr int64_t kMaxSampleAgeUs = 100000;
-// Require recent motion evidence even when the live tilt can recover across a gap.
 constexpr int64_t kMaxCaptureGapUs = 50000;
+constexpr int64_t kReadinessGraceUs = 160000;
 constexpr imu::tilt::Mounting kMounting{config::kMountingX, config::kMountingY, config::kMountingZ};
 
 Vec3 subtract(Vec3 v, Vec3 w) { return {v.x - w.x, v.y - w.y, v.z - w.z}; }
@@ -47,7 +47,8 @@ bool BaselineCapture::start(int64_t now, bool available) {
     state_ = BaselineState::SensorUnavailable;
     return false;
   }
-  if (!ready_ || lastGoodUs_ < 0 || now < lastGoodUs_ || now - lastGoodUs_ > kMaxCaptureGapUs) {
+  if (!ready_ || now < lastEligibleUs_ || now - lastEligibleUs_ > kReadinessGraceUs) {
+    resetStability();
     state_ = BaselineState::InvalidSample;
     return false;
   }
@@ -60,6 +61,7 @@ bool BaselineCapture::start(int64_t now, bool available) {
 
 void BaselineCapture::resetStability() {
   stability_ = {};
+  lastEligibleUs_ = -1;
   ready_ = false;
 }
 
@@ -81,20 +83,17 @@ void BaselineCapture::observe(const imu::Sample& sample, const Inclination& filt
     reject(BaselineState::InvalidSample);
     return;
   }
-  if (active() && lastGoodUs_ >= 0 && now - lastGoodUs_ > kMaxCaptureGapUs) {
+  const bool collecting = state_ == BaselineState::Collecting || state_ == BaselineState::Validating;
+  const int64_t maxGapUs = collecting ? kMaxCaptureGapUs : kReadinessGraceUs;
+  if (lastEligibleUs_ >= 0 && now - lastEligibleUs_ > maxGapUs) {
+    const bool wasActive = active();
     reject(BaselineState::InvalidSample);
-    return;
+    if (wasActive) return;
   }
-  if (lastSeenUs_ >= 0 && (sample.timeUs <= lastSeenUs_ || sample.sequence == lastSequence_)) {
-    if (!active()) resetStability();
-    return;
-  }
+  if (lastSeenUs_ >= 0 && (sample.timeUs <= lastSeenUs_ || sample.sequence == lastSequence_)) return;
   lastSeenUs_ = sample.timeUs;
   lastSequence_ = sample.sequence;
-  if (sample.status == imu::SampleStatus::I2cError || sample.status == imu::SampleStatus::NotReady) {
-    resetStability();
-    return;
-  }
+  if (sample.status == imu::SampleStatus::I2cError || sample.status == imu::SampleStatus::NotReady) return;
   const Vec3 accel = kMounting.apply(cal.accel.apply(sample.accelerationG));
   const auto gyro = subtract(sample.gyroDps, cal.gyroBiasDps);
   const auto direction = imu::tilt::normalized(accel);
@@ -102,8 +101,13 @@ void BaselineCapture::observe(const imu::Sample& sample, const Inclination& filt
     reject(BaselineState::InvalidSample);
     return;
   }
-  if (imu::magnitude(gyro) > settings_.maxRateDps || filtered.state == InclinationState::Dynamic) {
-    reject(BaselineState::Motion);
+  // Skip brief, marginal violations in the stability check. Collection uses the strict limits.
+  constexpr float kReadinessMotionMargin = 2.0f;
+  const float margin = collecting ? 1.0f : kReadinessMotionMargin;
+  const float rate = imu::magnitude(gyro);
+  if (rate > settings_.maxRateDps || filtered.state == InclinationState::Dynamic) {
+    if (rate > margin * settings_.maxRateDps || filtered.state == InclinationState::Dynamic)
+      reject(BaselineState::Motion);
     return;
   }
   if (!filtered.valid() || !isfinite(filtered.absolute.roll) || !isfinite(filtered.absolute.pitch) ||
@@ -112,24 +116,29 @@ void BaselineCapture::observe(const imu::Sample& sample, const Inclination& filt
     return;
   }
   if (!nearby(direction, filtered.gravity, settings_.maxRawDeviationG)) {
-    reject(BaselineState::Motion);
+    if (!nearby(direction, filtered.gravity, margin * settings_.maxRawDeviationG)) reject(BaselineState::Motion);
     return;
   }
-  lastGoodUs_ = sample.timeUs;
 
-  if (stability_.count && !nearby(direction, stableAnchor_, settings_.maxDirectionChord)) resetStability();
-  if (!stability_.count) stableAnchor_ = direction;
-  if (stability_.count < settings_.stableSamples) {
-    stability_.add(accel, gyro);
-    if (stability_.count == settings_.stableSamples) {
-      if (stability_.quiet(settings_)) ready_ = true;
-      else resetStability();
+  if (!collecting) {
+    if (stability_.count && !nearby(direction, stableAnchor_, settings_.maxDirectionChord)) {
+      if (nearby(direction, stableAnchor_, margin * settings_.maxDirectionChord)) return;
+      if (state_ == BaselineState::WaitingStability) { reject(BaselineState::Motion); return; }
+      resetStability();
+    }
+    if (!stability_.count) stableAnchor_ = direction;
+    if (!ready_) {
+      stability_.add(accel, gyro);
+      if (stability_.count == settings_.stableSamples) {
+        if (!stability_.quiet(settings_)) { resetStability(); return; }
+        ready_ = true;
+      }
     }
   }
+  lastEligibleUs_ = sample.timeUs;
   if (state_ == BaselineState::WaitingStability) {
-    if (!ready_) return;
     state_ = BaselineState::Collecting;
-    captureAnchor_ = direction;
+    captureAnchor_ = stableAnchor_ = direction;
     firstCollectedUs_ = sample.timeUs;
   }
   if (state_ != BaselineState::Collecting) return;

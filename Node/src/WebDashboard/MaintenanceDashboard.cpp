@@ -107,12 +107,13 @@ esp_err_t MaintenanceDashboard::snapshot(httpd_req_t* request) {
   char body[720];
   const int n = snprintf(body, sizeof(body),
     "{\"fresh\":%s,\"connected\":%s,\"seq\":%lu,\"timeUs\":%lld,\"live\":[%s,%s,%s],"
-    "\"calibrating\":%s,\"gyro\":%s,\"canCalibrate\":%s,\"canBaseline\":%s,"
+    "\"calibrating\":%s,\"gyro\":%s,\"calibrationTimedOut\":%s,\"canCalibrate\":%s,\"canBaseline\":%s,"
     "\"baseline\":{\"state\":\"%s\",\"active\":%s,\"confirmed\":%s,\"savedSamples\":%lu,"
     "\"collected\":%lu,\"target\":%lu,\"angles\":[%s,%s,%s]}}",
     flag(fresh), flag(fresh && s.connected), static_cast<unsigned long>(s.sequence),
     static_cast<long long>(s.timeUs), x, y, z, flag(s.calibrating), flag(s.gyroConfirmed),
-    flag(fresh && s.canCalibrate), flag(fresh && s.canCalibrate && b.ready), stateName(b.state),
+    flag(s.calibration == imu::CalibrationState::Timeout), flag(fresh && s.canCalibrate),
+    flag(fresh && s.canCalibrate && b.ready), stateName(b.state),
     flag(b.active()), flag(b.confirmed), static_cast<unsigned long>(b.saved.samples),
     static_cast<unsigned long>(b.collected), static_cast<unsigned long>(b.target), bx, by, bz);
   if (n < 0 || static_cast<size_t>(n) >= sizeof(body)) return reply(request, "500 Internal Server Error", "{}");

@@ -72,7 +72,7 @@ progress{width:min(100%,320px);height:12px;accent-color:var(--accent)}
   <div class="baseline-values">
     <div><small>Baseline X (°)</small><strong id="baseX">—</strong></div>
     <div><small>Baseline Y (°)</small><strong id="baseY">—</strong></div>
-    <div><small>Baseline Z · Spatial Tilt (°)</small><strong id="baseZ">—</strong></div>
+    <div><small>Baseline Z (°)</small><strong id="baseZ">—</strong></div>
   </div>
   <p id="baselineState" role="status">Baseline unset</p>
   <div class="toolbar">
@@ -178,8 +178,10 @@ function render(s) {
   if (s.fresh && s.calibrating) calibrationStartsBy = 0;
   const b = s.baseline;
   text('status', !s.fresh ? 'Data stale' : s.connected ? 'MPU6050 connected' : 'MPU6050 offline');
+  const gyroPrompt = s.calibrationTimedOut ? 'Calibration timed out · press Calibrate to retry' :
+    'Press Calibrate to enable Set baseline';
   const state = b.active ? b.state : s.calibrating ? 'Calibrating gyro' :
-    !s.gyro ? 'Gyro unconfirmed' : s.canBaseline ? 'Ready' : 'Waiting for stability';
+    !s.gyro ? gyroPrompt : s.canBaseline ? 'Ready' : 'Waiting for stability';
   text('state', s.connected ? state : 'Measurement unavailable');
   $('state').classList.toggle('ready', s.canBaseline);
   ['roll','pitch','spatialTilt'].forEach((id,i) => text(id,format(s.live[i])));

@@ -15,7 +15,7 @@ async function main() {
   const actions = [];
   const state = {
     fresh:true, connected:true, seq:1, timeUs:20000, live:[1.23456,-2.34567,12.34567],
-    gyro:true, calibrating:false, canCalibrate:true, canBaseline:true,
+    gyro:false, calibrating:false, calibrationTimedOut:false, canCalibrate:true, canBaseline:false,
     baseline:{state:'Idle', active:false, confirmed:false, collected:0, target:1500, savedSamples:0,
       angles:[null,null,null]}
   };
@@ -92,7 +92,11 @@ async function main() {
       await send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<500});
       assert(await evalJs("document.documentElement.scrollWidth <= innerWidth && document.querySelector('canvas').clientWidth > 250"));
     }
-    assert(await evalJs("document.querySelectorAll('[data-line]').length === 3 && !document.querySelector('#setBase').disabled"));
+    assert(await evalJs("document.querySelectorAll('[data-line]').length === 3 && document.querySelector('#setBase').disabled"));
+    assert(await evalJs("document.querySelector('#state').textContent === 'Press Calibrate to enable Set baseline' && document.querySelector('#calibrateSpinner').hidden"));
+    state.calibrationTimedOut = true;
+    await waitFor("document.querySelector('#state').textContent.includes('press Calibrate to retry')");
+    assert.deepEqual(actions, []);
     assert(await evalJs("document.querySelector('#spatialTilt').textContent === '12.346'"));
     assert(await evalJs("!document.querySelector('#copy, #manualCopy')"));
     assert(await evalJs("document.querySelector('#calibrate').click(); !document.querySelector('#calibrateSpinner').hidden"));
@@ -100,8 +104,12 @@ async function main() {
     await waitFor("document.querySelector('#setBase').disabled && !document.querySelector('#cancel').disabled && !document.querySelector('#calibrateSpinner').hidden");
     assert(await evalJs("document.querySelector('#calibrate').getAttribute('aria-busy') === 'true'"));
     await evalJs("document.querySelector('#cancel').click()");
-    state.calibrating = false; state.canCalibrate = state.canBaseline = true;
-    await waitFor("!document.querySelector('#setBase').disabled && document.querySelector('#calibrateSpinner').hidden");
+    state.calibrating = state.calibrationTimedOut = false;
+    state.gyro = state.canCalibrate = true;
+    await waitFor("document.querySelector('#state').textContent === 'Waiting for stability' && document.querySelector('#calibrateSpinner').hidden");
+    state.canBaseline = true;
+    await waitFor("!document.querySelector('#setBase').disabled");
+    assert.deepEqual(actions, ['calibrate','cancel']);
     await evalJs("document.querySelector('#setBase').click()");
     state.canCalibrate = state.canBaseline = false;
     Object.assign(state.baseline,{state:'Collecting', active:true, collected:540});

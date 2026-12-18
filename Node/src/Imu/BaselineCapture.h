@@ -65,7 +65,7 @@ class BaselineCapture {
   BaselineRecord saved_, pending_;
   Evidence stability_, capture_;
   imu::Vec3 stableAnchor_, captureAnchor_, gravitySum_;
-  int64_t lastSeenUs_ = -1, lastGoodUs_ = -1, deadline_ = 0, firstCollectedUs_ = -1;
+  int64_t lastSeenUs_ = -1, lastEligibleUs_ = -1, deadline_ = 0, firstCollectedUs_ = -1;
   uint32_t lastSequence_ = 0;
   bool ready_ = false;
 };

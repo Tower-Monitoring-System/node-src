@@ -113,6 +113,61 @@ void testCaptureAndStore() {
   assert(!readBaseline(record));
 }
 
+void testReadiness() {
+  Fixture f;
+  f.tick(); f.tick();
+  f.sample.gyroDps.x = .55f;
+  f.tick();
+  assert(!f.view().ready);
+  f.sample.gyroDps.x = 0;
+  f.tick();
+  assert(f.view().ready && f.view().state == BaselineState::Idle);
+
+  f.sample.status = SampleStatus::NotReady;
+  f.tick();
+  f.tick(false);
+  assert(f.view().ready && f.view().collected == 0);
+  f.sample.status = SampleStatus::Valid;
+  f.sample.gyroDps.x = .55f;
+  f.tick();
+  assert(f.view().ready && f.view().state == BaselineState::Idle);
+
+  assert(f.capture.start(f.now));
+  f.tick();
+  assert(f.view().state == BaselineState::WaitingStability && f.view().collected == 0);
+  f.sample.gyroDps.x = 0;
+  f.tick();
+  assert(f.view().state == BaselineState::Collecting && f.view().collected == 1);
+  f.sample.gyroDps.x = .55f;
+  f.tick();
+  assert(f.view().state == BaselineState::Motion);
+
+  f.sample.gyroDps.x = 0;
+  for (int i = 0; i < 3; ++i) f.tick();
+  assert(f.view().ready && !f.view().active());
+  f.sample.status = SampleStatus::I2cError;
+  for (int i = 0; i < 8; ++i) f.tick();
+  assert(f.view().ready);
+  f.tick();
+  assert(!f.view().ready);
+  assert(!f.capture.start(f.now));
+
+  f.sample.status = SampleStatus::Valid;
+  f.tick(); f.tick();
+  assert(!f.view().ready);
+  f.tick();
+  assert(f.view().ready && !f.view().active());
+  f.sample.gyroDps.x = 1.2f;
+  f.tick();
+  assert(!f.view().ready);
+  f.sample.gyroDps.x = 0;
+  for (int i = 0; i < 3; ++i) f.tick();
+  assert(f.view().ready);
+  f.connected = false;
+  f.tick();
+  assert(!f.view().ready);
+}
+
 void testRejection() {
   Fixture f;
   f.start(); f.tick(); f.tick(false);
@@ -159,15 +214,21 @@ void sampleSlot(unsigned n) {
   sampler.snapshot(s);
   if (n == 20) {
     sampler.setMaintenance(true);
+    assert(!s.calibrating && !s.gyroConfirmed);
     assert(!sampler.requestMaintenance(MaintenanceCommand::Baseline));
+    assert(sampler.requestMaintenance(MaintenanceCommand::Calibrate));
   }
-  if (n == 2090) assert(sampler.requestMaintenance(MaintenanceCommand::Calibrate));
-  if (n == 2092) {
+  if (n == 30) {
     assert(s.calibrating && !sampler.requestMaintenance(MaintenanceCommand::Baseline));
     assert(sampler.requestMaintenance(MaintenanceCommand::Cancel));
   }
+  if (n == 45) {
+    assert(!s.calibrating && s.calibration == imu::CalibrationState::Cancelled);
+    assert(sampler.requestMaintenance(MaintenanceCommand::Calibrate));
+  }
   if (n == 2150) {
     assert(s.baseline.ready && s.gyroConfirmed && s.baseline.target == 1500);
+    assert(s.baseline.state == BaselineState::Idle && !s.baseline.collected && !s.baseline.confirmed);
     beforeRoll = s.inclination.absolute.roll;
     beforeTilt = s.inclination.absolute.tilt;
     assert(sampler.requestMaintenance(MaintenanceCommand::Baseline));
@@ -218,6 +279,7 @@ void testSampler() {
 
 int main() {
   testCaptureAndStore();
+  testReadiness();
   testRejection();
   testSampler();
   std::puts("Baseline readiness, wrap, motion, freshness, NVS, AP cancel and live angles passed");

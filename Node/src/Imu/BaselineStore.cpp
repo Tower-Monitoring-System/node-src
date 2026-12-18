@@ -35,7 +35,7 @@ bool valid(const BaselineRecord& pose) {
 } // namespace
 
 uint32_t baselineFrame(const imu::CalibrationData& calibration) {
-  // Gyro bias is reconfirmed at each boot and does not redefine the gravity frame.
+  // Manual gyro calibration does not redefine the gravity frame.
   const auto a = calibration.accelConfirmed ? calibration.accel : imu::AccelCalibration{};
   const auto& c = a.crossAxis;
   const float fields[] = {a.offsetG.x, a.offsetG.y, a.offsetG.z, a.scale.x, a.scale.y, a.scale.z,
