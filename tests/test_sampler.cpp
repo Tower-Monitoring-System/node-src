@@ -53,9 +53,30 @@ void release(unsigned n) {
     return;
   }
   if (n == 2) assert(fresh && frame.timeUs == 20000);
+  nodeimu::MountReading mount;
   if (n == 20) {
     assert(fresh && frame.connected && frame.accelConfirmed && !frame.gyroConfirmed);
     assert(frame.inclination.valid && !frame.inclination.baselineValid && isnan(frame.inclination.yawDegrees));
+    assert(!active->takeMountReading(mount));
+    assert(active->requestMountReading() == 400000);
+  }
+  if (n == 21) {
+    assert(active->takeMountReading(mount));
+    assert(mount.sample.sequence == 20 && mount.sample.timeUs == frame.timeUs);
+    assert(mount.sample.status == imu::SampleStatus::Valid && mount.calibration.accelConfirmed);
+    assert(!mount.calibration.gyroConfirmed && !mount.baselineValid && isnan(mount.relative.tilt));
+    assert(fabsf(mount.sample.accelerationG.y - sinf(5 * .017453293f)) < .0001f);
+    assert(mount.absolute.tilt == frame.inclination.absolute.tilt);
+    assert(!active->takeMountReading(mount));
+  }
+  if (n == 22) {
+    Wire.registers[0x3a] = 0;
+    active->requestMountReading();
+  }
+  if (n == 23) {
+    Wire.registers[0x3a] = 1;
+    assert(active->takeMountReading(mount) && mount.sample.status == imu::SampleStatus::NotReady);
+    assert(isnan(mount.absolute.tilt));
   }
   if (n == 2300) {
     assert(frame.gyroConfirmed && !frame.inclination.baselineValid);
@@ -78,6 +99,7 @@ void release(unsigned n) {
     assert(fresh && !frame.connected && !frame.inclination.valid && frame.inclination.baselineValid);
     Wire.available = true;
   }
+  if (n == 2939) active->requestMountReading();
   if (n == 2940) {
     assert(fresh && frame.connected && frame.inclination.valid && !frame.gyroConfirmed);
     assert(fabsf(frame.inclination.relative.tilt - 2) < .02f);
@@ -112,6 +134,8 @@ int main() {
   mock::clockMs += 120;
   nodeimu::Snapshot stale;
   assert(!node.snapshot(stale));
+  nodeimu::MountReading expired;
+  assert(!node.takeMountReading(expired));
   active = &rebooted;
   assert(rebooted.begin(18, 19));
   simulate();

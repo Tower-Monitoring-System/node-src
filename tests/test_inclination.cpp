@@ -6,13 +6,25 @@
 namespace {
 using namespace imu;
 
+Vec3 toSensor(Vec3 node) {
+  constexpr int8_t axes[] = {config::kMountingX, config::kMountingY, config::kMountingZ};
+  const float components[] = {node.x, node.y, node.z};
+  float sensor[3]{};
+  for (unsigned i = 0; i < 3; ++i) {
+    const int axis = axes[i];
+    sensor[(axis < 0 ? -axis : axis) - 1] = axis < 0 ? -components[i] : components[i];
+  }
+  return {sensor[0], sensor[1], sensor[2]};
+}
+
 Sample sample(unsigned n, float roll = 0, float pitch = 0, Vec3 gyro = {}, float vibration = 0) {
   Sample s;
   s.sequence = n;
   s.timeUs = int64_t(n) * config::kSampleIntervalUs;
   s.accelerationG = tilt::gravityVector({roll, pitch, NAN});
   s.accelerationG.z += vibration;
-  s.gyroDps = gyro;
+  s.accelerationG = toSensor(s.accelerationG);
+  s.gyroDps = toSensor(gyro);
   s.temperatureC = 25;
   s.status = SampleStatus::Valid;
   return s;

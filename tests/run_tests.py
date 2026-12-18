@@ -1,6 +1,8 @@
 """Build Node MPU, driver, scheduler and LoRa protocol tests on the host."""
 import argparse
 import os
+import re
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -13,17 +15,17 @@ DSP = ("ComplementaryFilter", "KalmanFilter", "MovingAverageFilter", "SensorCali
        "SignalStatistics", "TiltCalculator", "InclinationPipeline")
 
 
-def build(cxx, directory, name, sources):
+def build(cxx, directory, name, sources, imu=IMU):
     env = os.environ.copy()
     env["PATH"] = os.pathsep.join((str(Path(cxx).parent), env["PATH"]))
     output = directory / (name + (".exe" if os.name == "nt" else ""))
     subprocess.run([cxx, "-std=c++17", "-O2", "-Wall", "-Wextra", "-Wpedantic", "-Werror",
-                    "-I", TESTS / "mock", "-I", IMU, "-I", LORA, *sources, "-o", output], check=True, env=env)
+                    "-I", TESTS / "mock", "-I", imu, "-I", LORA, *sources, "-o", output], check=True, env=env)
     return output, env
 
 
-def pipeline_sources():
-    return [IMU / "TowerInclination.cpp", *(IMU / name / f"{name}.cpp" for name in DSP)]
+def pipeline_sources(imu=IMU):
+    return [imu / "TowerInclination.cpp", *(imu / name / f"{name}.cpp" for name in DSP)]
 
 
 def main():
@@ -36,12 +38,30 @@ def main():
         stores = [IMU / "BaselineStore.cpp", IMU / "SensorCalibration/CalibrationStore.cpp"]
         suites = {
             "persistence": [TESTS / "test_persistence.cpp", *stores, *pipeline_sources()],
+            "mounting": [TESTS / "test_mounting.cpp", *pipeline_sources()],
             "driver": [TESTS / "test_driver.cpp", driver],
             "inclination": [TESTS / "test_inclination.cpp", *pipeline_sources(), LORA / "LoRaProtocol.cpp"],
             "scheduler": [TESTS / "test_sampler.cpp", IMU / "MpuSampler.cpp", driver, *stores, *pipeline_sources()],
         }
         for name, sources in suites.items():
             binary, env = build(cxx, directory, name, sources)
+            subprocess.run([binary], check=True, env=env)
+
+        # Compile the actual Node adapter for two fixture orientations without touching firmware settings.
+        for name, axes in (("perpendicular", (2, 3, 1)), ("inverted", (1, -2, -3))):
+            imu = directory / name
+            shutil.copytree(IMU, imu)
+            cfg = imu / "Config.h"
+            text = cfg.read_text(encoding="utf-8")
+            text, count = re.subn(
+                r"kMountingX = -?\d+, kMountingY = -?\d+, kMountingZ = -?\d+",
+                f"kMountingX = {axes[0]}, kMountingY = {axes[1]}, kMountingZ = {axes[2]}", text)
+            if count != 1:
+                raise ValueError("Could not locate the compile-time mounting tuple")
+            cfg.write_text(text, encoding="utf-8")
+            print(f"Node adapter fixture {name} {axes}", flush=True)
+            binary, env = build(cxx, directory, name,
+                                [TESTS / "test_inclination.cpp", *pipeline_sources(imu), LORA / "LoRaProtocol.cpp"], imu)
             subprocess.run([binary], check=True, env=env)
 
 

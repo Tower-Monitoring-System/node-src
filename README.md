@@ -19,6 +19,10 @@ Use a 115200 baud Serial Monitor with newline termination.
 
 NVS reads at boot and queued writes run outside the sampling task. Baseline commands affect the relative reference, while the live absolute output and alarm continue using the current sensor data.
 
+### Mounting verification
+
+Use `IMU MOUNT ON` and `IMU MOUNT OFF` to log raw, calibrated and remapped vectors plus absolute and relative inclination. Verify the signed axes on the fully assembled enclosure before changing the compile-time mapping. [Physical verification procedure](docs/MPU6050_MOUNTING.md)
+
 ### LoRa v1 and OLED
 
 OLED and LoRa v1 use legacy roll and pitch conventions. The LoRa **Z field carries gyro-relative yaw** with its legacy sign. Yaw starts at a local reference, can drift and is unavailable at a singularity or while the gyro is unconfirmed. The Master already checks the individual validity flags before uploading measurements. Spatial tilt is exposed on the Node as `structuralTiltDegrees` and `relativeTiltDegrees`. To send it to Master, coordinate a new packet version and field with the Master parser, uploader and downstream consumers.

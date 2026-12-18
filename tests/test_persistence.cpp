@@ -3,6 +3,25 @@
 #include <Preferences.h>
 #include <cassert>
 #include <cstdio>
+#include <cstring>
+
+namespace {
+// The stored layout has four 32-bit fields before the mounting triplet.
+constexpr size_t kMountOffset = 4 * sizeof(uint32_t);
+
+uint32_t recordCrc(const std::vector<uint8_t>& bytes) {
+  uint32_t value = 0xffffffffu;
+  for (size_t i = 0; i < bytes.size() - sizeof(value); ++i) {
+    value ^= bytes[i];
+    for (unsigned j = 0; j < 8; ++j) {
+      const bool low = (value & 1u) != 0u;
+      value >>= 1;
+      if (low) value ^= 0xedb88320u;
+    }
+  }
+  return ~value;
+}
+} // namespace
 
 int main() {
   using namespace imu;
@@ -44,6 +63,23 @@ int main() {
   blob[24] ^= 1;
   assert(!readBaseline(expected, result));
   blob[24] ^= 1;
+
+  // Present an internally consistent baseline from another firmware mounting.
+  const auto original = blob;
+  uint32_t originalCrc = 0;
+  std::memcpy(&originalCrc, original.data() + original.size() - sizeof(originalCrc), sizeof(originalCrc));
+  assert(recordCrc(original) == originalCrc);
+  const bool alreadySideways = config::kMountingX == 2 && config::kMountingY == 3 && config::kMountingZ == 1;
+  const int32_t newAxes[] = {alreadySideways ? -1 : 2, alreadySideways ? 2 : 3, alreadySideways ? -3 : 1};
+  std::memcpy(blob.data() + kMountOffset, newAxes, sizeof(newAxes));
+  const uint32_t alternateCrc = recordCrc(blob);
+  std::memcpy(blob.data() + blob.size() - sizeof(alternateCrc), &alternateCrc, sizeof(alternateCrc));
+  const auto incompatibleRecord = blob;
+  const auto writesBeforeCheck = mock::nvsWrites;
+  assert(!readBaseline(expected, result));
+  assert(mock::nvsWrites == writesBeforeCheck && blob == incompatibleRecord);
+  assert(readCalibration(restored) && sameAccelerometer(restored.accel, expected.accel));
+  blob = original;
 
   b.gravity[StandaloneKalman] = {0, 0, 0};
   assert(!writeBaseline(expected, b));

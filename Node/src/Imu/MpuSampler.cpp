@@ -5,10 +5,12 @@
 #include "SensorCalibration/CalibrationStore.h"
 
 namespace nodeimu {
-static_assert(std::is_trivially_copyable<Snapshot>::value, "FreeRTOS copies snapshot bytes");
+static_assert(std::is_trivially_copyable<Snapshot>::value &&
+              std::is_trivially_copyable<MountReading>::value, "FreeRTOS copies snapshot bytes");
 
 bool MpuSampler::begin(int8_t sda, int8_t scl) {
-  if (driver_ || !snapshot_.begin() || !commands_.begin() || !jobs_.begin() || !results_.begin()) return false;
+  if (driver_ || !snapshot_.begin() || !commands_.begin() || !jobs_.begin() || !results_.begin() ||
+      !mountReading_.begin()) return false;
   imu::CalibrationData restored;
   if (imu::readCalibration(restored) && calibration_.load(restored)) {
     imu::Baseline baseline;
@@ -24,6 +26,16 @@ bool MpuSampler::begin(int8_t sda, int8_t scl) {
 
 bool MpuSampler::snapshot(Snapshot& result) const {
   return snapshot_.peek(result) && esp_timer_get_time() - result.timeUs <= kSnapshotMaxAgeUs;
+}
+
+int64_t MpuSampler::requestMountReading() {
+  const int64_t now = esp_timer_get_time();
+  mountRequested_.store(true, std::memory_order_relaxed);
+  return now;
+}
+
+bool MpuSampler::takeMountReading(MountReading& result) {
+  return mountReading_.take(result) && esp_timer_get_time() - result.sample.timeUs <= kSnapshotMaxAgeUs;
 }
 
 bool MpuSampler::requestBaseline() {
@@ -131,6 +143,8 @@ void MpuSampler::run() {
     wake += skipped * period;
     sequence += skipped + 1;
     skippedSlots += skipped;
+    const bool mountRequested = mountRequested_.load(std::memory_order_relaxed) &&
+                                mountRequested_.exchange(false, std::memory_order_relaxed);
     const int64_t now = esp_timer_get_time();
     applyStorageResult(now);
     if (!busReady_ && now >= nextBusRetry) {
@@ -151,6 +165,10 @@ void MpuSampler::run() {
     if (calibration_.active() && calibration_.update(sample, skipped)) gyroDirty_ = true;
     const auto& cal = calibration_.data();
     const auto measured = inclination_.update(sample, cal);
+    if (mountRequested) {
+      // Copy the matching raw sample and calibration. Frame conversion and UART stay in the loop.
+      mountReading_.publish({sample, cal, measured.absolute, measured.relative, measured.baselineValid});
+    }
     const auto progress = inclination_.baselineProgress();
     if (state_ == CommandState::Capturing && progress.state == imu::BaselineState::Timeout)
       state_ = CommandState::Rejected;

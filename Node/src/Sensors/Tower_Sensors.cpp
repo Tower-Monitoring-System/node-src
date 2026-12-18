@@ -5,6 +5,15 @@
 #include <string.h>
 
 namespace {
+constexpr uint32_t kMountTraceIntervalMs = 100;
+constexpr imu::tilt::Mounting kMounting{config::kMountingX, config::kMountingY, config::kMountingZ};
+
+int formatMountVector(char* line, size_t capacity, unsigned long sequence, const char* quantity,
+                      imu::Vec3 raw, imu::Vec3 calibrated, imu::Vec3 mounted) {
+  return snprintf(line, capacity, "[MOUNT %lu] %s r=%.3f/%.3f/%.3f c=%.3f/%.3f/%.3f n=%.3f/%.3f/%.3f\n",
+                  sequence, quantity, raw.x, raw.y, raw.z, calibrated.x, calibrated.y, calibrated.z,
+                  mounted.x, mounted.y, mounted.z);
+}
 const char* commandStatus(nodeimu::CommandState state) {
   static constexpr const char* labels[] = {"idle", "rejected", "capturing", "saving",
                                            "saved", "storage error", "unchanged"};
@@ -83,6 +92,7 @@ void TowerSensors::update(uint32_t now) {
   updateLm35(now);
   _mpu.serviceStorage();
   serviceImuConsole();
+  serviceMountTrace(now);
 }
 
 const TowerSensorData &TowerSensors::data() const { return _data; }
@@ -188,6 +198,13 @@ void TowerSensors::handleImuCommand() {
                   unsigned(sample.capture.accepted), unsigned(config::kBaselineCaptureSamples),
                   commandStatus(sample.command),
                   static_cast<unsigned long>(sample.skippedSlots));
+  } else if (strcmp(_imuCommand, "IMU MOUNT ON") == 0) {
+    _mountTrace = true;
+    _mountLine = kMountLineCount;
+    _mountRequestedUs = _mpu.requestMountReading();
+    _mountRequestedAt = millis();
+  } else if (strcmp(_imuCommand, "IMU MOUNT OFF") == 0) {
+    _mountTrace = false;
   } else if (strcmp(_imuCommand, "IMU BASELINE") == 0) {
     Serial.println(_mpu.requestBaseline() ? "[IMU] Baseline request queued" : "[IMU] Baseline unavailable or busy");
   } else if (strncmp(_imuCommand, "IMU ACC ", 8) == 0) {
@@ -198,6 +215,67 @@ void TowerSensors::handleImuCommand() {
     Serial.println(fields == 6 && _mpu.requestAccelerometer(a) ? "[IMU] Calibration request queued" :
                    "[IMU] Calibration invalid or busy");
   }
+}
+
+void TowerSensors::serviceMountTrace(uint32_t now) {
+  if (!_mountTrace) return;
+  if (_mountLine == kMountLineCount) {
+    if (_mpu.takeMountReading(_mountReading) && _mountReading.sample.timeUs >= _mountRequestedUs) {
+      _mountLine = 0;
+    } else {
+      if (static_cast<int32_t>(now - _mountRequestedAt) >= static_cast<int32_t>(kMountTraceIntervalMs)) {
+        _mountRequestedUs = _mpu.requestMountReading();
+        _mountRequestedAt = now;
+      }
+      return;
+    }
+  }
+
+  // Write complete lines only when the UART has space, so telemetry cannot stall the Node loop.
+  const int space = Serial.availableForWrite();
+  if (space < 112) return;
+  const auto& reading = _mountReading;
+  const auto& sample = reading.sample;
+  const auto& cal = reading.calibration;
+  const auto seq = static_cast<unsigned long>(sample.sequence);
+  const imu::Vec3 missing{NAN, NAN, NAN};
+  const bool accelValid = imu::hasAcceleration(sample.status);
+  const bool gyroValid = sample.status == imu::SampleStatus::Valid;
+  const bool registersRead = accelValid || sample.status == imu::SampleStatus::Saturated;
+
+  char line[128];
+  int length = 0;
+  switch (_mountLine) {
+    case 0:
+      length = snprintf(line, sizeof(line), "[MOUNT %lu] us=%lld map=%+d/%+d/%+d st=%u ac=%u gc=%u base=%u\n",
+                        seq, static_cast<long long>(sample.timeUs), int(kMounting.x), int(kMounting.y),
+                        int(kMounting.z), unsigned(sample.status), unsigned(cal.accelConfirmed),
+                        unsigned(cal.gyroConfirmed), unsigned(reading.baselineValid));
+      break;
+    case 1: {
+      const auto sensor = accelValid ? cal.accel.apply(sample.accelerationG) : missing;
+      length = formatMountVector(line, sizeof(line), seq, "A[g]", registersRead ? sample.accelerationG : missing,
+                                 sensor, kMounting.apply(sensor));
+      break;
+    }
+    case 2: {
+      const imu::Vec3 raw = registersRead ? sample.gyroDps : missing;
+      const imu::Vec3 bias = cal.gyroConfirmed ? cal.gyroBiasDps : imu::Vec3{};
+      const imu::Vec3 sensor = gyroValid ? imu::Vec3{raw.x - bias.x, raw.y - bias.y, raw.z - bias.z} : missing;
+      length = formatMountVector(line, sizeof(line), seq, "G[dps]", raw, sensor, kMounting.apply(sensor));
+      break;
+    }
+    default:
+      length = snprintf(line, sizeof(line), "[MOUNT %lu] deg abs=%.4f/%.4f/%.4f rel=%.4f/%.4f/%.4f\n",
+                        seq, reading.absolute.roll, reading.absolute.pitch, reading.absolute.tilt,
+                        reading.relative.roll, reading.relative.pitch, reading.relative.tilt);
+      break;
+  }
+  if (length > 0 && static_cast<size_t>(length) < sizeof(line)) {
+    if (length > space) return;
+    Serial.write(reinterpret_cast<const uint8_t*>(line), static_cast<size_t>(length));
+  }
+  ++_mountLine;
 }
 
 void TowerSensors::updateLm35(uint32_t now) {

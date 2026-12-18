@@ -3,6 +3,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/task.h>
+#include <atomic>
 #include <optional>
 #include "MPU6050Driver/MPU6050Driver.h"
 #include "TowerInclination.h"
@@ -21,6 +22,13 @@ struct Snapshot {
   bool connected = false, accelConfirmed = false, gyroConfirmed = false;
 };
 
+struct MountReading {
+  imu::Sample sample;
+  imu::CalibrationData calibration;
+  imu::Angles absolute, relative;
+  bool baselineValid = false;
+};
+
 class MpuSampler {
  public:
   MpuSampler(TwoWire& wire, uint8_t address) : wire_(wire), address_(address) {}
@@ -29,6 +37,8 @@ class MpuSampler {
   bool requestBaseline();
   bool requestAccelerometer(imu::AccelCalibration coefficients);
   void serviceStorage();
+  int64_t requestMountReading();
+  bool takeMountReading(MountReading& result);
 
  private:
   enum class Work : uint8_t { None, Gyro, Baseline, Accelerometer };
@@ -59,6 +69,8 @@ class MpuSampler {
   CommandState state_ = CommandState::Idle;
   bool busReady_ = false, connected_ = false, gyroDirty_ = false;
   Mailbox<Snapshot> snapshot_;
+  Mailbox<MountReading> mountReading_;
+  std::atomic<bool> mountRequested_{false};
   Mailbox<Command> commands_;
   Mailbox<StorageJob> jobs_;
   Mailbox<StorageResult> results_;

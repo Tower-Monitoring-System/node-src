@@ -192,6 +192,12 @@ private:
   size_t _imuCommandLength = 0;
   bool _imuCommandOverflow = false;
   nodeimu::CommandState _lastImuCommand = nodeimu::CommandState::Idle;
+  static constexpr uint8_t kMountLineCount = 4;
+  nodeimu::MountReading _mountReading;
+  int64_t _mountRequestedUs = 0;
+  uint32_t _mountRequestedAt = 0;
+  uint8_t _mountLine = kMountLineCount;
+  bool _mountTrace = false;
 
   uint16_t _lm35RawSamples[LM35_WINDOW_SIZE];
   uint16_t _lm35MilliVoltSamples[LM35_WINDOW_SIZE];
@@ -221,6 +227,7 @@ private:
   void updateMpu();
   void serviceImuConsole();
   void handleImuCommand();
+  void serviceMountTrace(uint32_t now);
 
   void updateLm35(uint32_t now);
   void processLm35Window(uint32_t now);
