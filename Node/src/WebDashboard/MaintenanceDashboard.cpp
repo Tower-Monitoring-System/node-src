@@ -123,8 +123,7 @@ esp_err_t MaintenanceDashboard::snapshot(httpd_req_t* request) {
     flag(s.calibration == imu::CalibrationState::Cancelled),
     flag(fresh && s.calibrating), flag(fresh && s.gyroConfirmed),
     flag(s.calibration == imu::CalibrationState::Timeout), flag(fresh && s.canCalibrate),
-    flag(fresh && s.connected && s.gyroConfirmed && !b.active() && !ready &&
-         s.command != nodeimu::CommandState::Saving && b.ready), stateName(b.state),
+    flag(fresh && s.canStartBaseline()), stateName(b.state),
     flag(fresh && b.active()), flag(ready), static_cast<unsigned long>(ready ? b.saved.samples : 0),
     static_cast<unsigned long>(fresh && (b.active() || ready) ? b.collected : 0),
     static_cast<unsigned long>(b.target), bx, by, bz);

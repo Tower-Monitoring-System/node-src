@@ -66,7 +66,7 @@ progress{width:min(100%,320px);height:12px;accent-color:var(--accent)}
     <button id="setBase" type="button" data-action="baseline" aria-busy="false" disabled>
       <span id="baselineSpinner" class="spinner" aria-hidden="true" hidden></span><span id="setBaseLabel">Set baseline</span>
     </button>
-    <button id="cancel" type="button" data-action="cancel" disabled>Cancel</button>
+    <button id="clearCancel" type="button" data-action="reset" disabled>Clear</button>
   </div>
   <p id="event" role="status" class="muted"></p>
 </section>
@@ -170,6 +170,7 @@ function buttons() {
   const calibrating = Boolean(pending?.action === 'calibrate' || s?.calibrating);
   const capturing = Boolean(pending?.action === 'baseline' || s?.baseline.active);
   const clearing = pending?.action === 'reset' || s?.reset === 'clearing';
+  const running = calibrating || capturing || pending?.action === 'cancel';
   $('calibrateSpinner').hidden = !calibrating;
   $('baselineSpinner').hidden = !capturing;
   text('calibrateLabel',calibrating ? 'Calibrating…' : 'Calibrate');
@@ -180,7 +181,10 @@ function buttons() {
   $('setBase').classList.toggle('primary',Boolean(capturing || (s?.gyro && !s.ready)));
   $('calibrate').disabled = Boolean(pending || calibrating || !s?.canCalibrate);
   $('setBase').disabled = Boolean(pending || capturing || !s?.canBaseline);
-  $('cancel').disabled = Boolean(pending || clearing || !(s?.calibrating || s?.baseline.active || s?.canReset));
+  const clearCancel = $('clearCancel');
+  text('clearCancel', clearing ? 'Clearing…' : running ? 'Cancel' : 'Clear');
+  clearCancel.dataset.action = running ? 'cancel' : 'reset';
+  clearCancel.disabled = Boolean(pending || clearing || !(running || s?.canReset));
 }
 function render(s) {
   latest = s;
@@ -190,16 +194,16 @@ function render(s) {
   let state = 'Press Calibrate';
   if (!s.fresh) state = 'Measurement unavailable';
   else if (s.reset === 'clearing') state = 'Clearing calibration…';
-  else if (s.reset === 'error') state = 'Clear failed · press Cancel to retry';
+  else if (s.reset === 'error') state = 'Clear failed · press Clear to retry';
   else if (!s.connected) state = 'MPU6050 unavailable · calibrate after reconnecting';
   else if (s.calibrating) state = 'Calibrating gyro';
-  else if (b.active) state = b.state;
+  else if (b.active) state = b.state === 'Waiting for stability' ? 'Hold Node still' : b.state;
   else if (s.ready) state = 'Ready';
-  else if (s.gyro) state = s.canBaseline ? 'Press Set baseline' : 'Waiting for stability';
+  else if (s.gyro) state = 'Press Set baseline';
+  else if (s.reset === 'cleared') state = 'Calibration cleared · press Calibrate';
   else if (s.gyroSaveFailed) state = 'Calibration save failed · press Calibrate to retry';
   else if (s.calibrationTimedOut) state = 'Calibration timed out · press Calibrate to retry';
   else if (failed) state = b.state + ' · press Calibrate to retry';
-  else if (s.reset === 'cleared') state = 'Calibration cleared · press Calibrate';
   else if (b.state === 'Cancelled' || s.calibrationCancelled) state = 'Cancelled · press Calibrate';
   text('status', !s.fresh ? 'Data stale' : s.connected ? 'MPU6050 connected' : 'MPU6050 offline');
   text('state',state);
@@ -209,10 +213,11 @@ function render(s) {
   ['roll','pitch','spatialTilt'].forEach((id,i) => text(id,format(showLive ? s.live[i] : null)));
   ['baseX','baseY','baseZ'].forEach((id,i) => text(id,format(showBaseline ? b.angles[i] : null)));
   text('baselineState', showBaseline ? 'Confirmed · ' + b.savedSamples + ' samples' : b.active ? b.state : 'Baseline unset');
-  $('progress').max = b.target || 1500;
-  const collected = b.active || showBaseline ? b.collected : 0;
+  const target = b.target || 1500;
+  const collected = b.active || showBaseline ? Math.min(b.collected,target) : 0;
+  $('progress').max = target;
   $('progress').value = collected;
-  text('samples', collected + ' / ' + (b.target || 1500) + ' valid samples');
+  text('samples', collected + ' / ' + target + ' valid samples');
   if (s.fresh && s.timeUs < lastUs) resetChart();
   if (!showLive) transportEpoch++;
   if (showLive && logging && s.seq !== lastSeq) {
@@ -248,10 +253,7 @@ async function poll() {
 }
 async function command(action) {
   if (pending || !latest?.fresh) return;
-  if (action === 'cancel' && !latest.calibrating && !latest.baseline.active) {
-    if (!window.confirm('Clear the saved gyro calibration and baseline?')) return;
-    action = 'reset';
-  }
+  if (action === 'reset' && !window.confirm('Clear the saved gyro calibration and baseline?')) return;
   const requestState = {action, revision:latest.controlRevision, timer:0};
   pending = requestState;
   text('event','');

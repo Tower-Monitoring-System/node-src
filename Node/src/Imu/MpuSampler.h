@@ -29,6 +29,11 @@ struct Snapshot {
   ResetState reset = ResetState::Idle;
   bool gyroSaveFailed = false, canReset = false;
 
+  bool canStartBaseline() const {
+    return connected && gyroConfirmed && !calibrating && !baseline.active() &&
+           baseline.state != BaselineState::Complete && command != CommandState::Saving &&
+           reset != ResetState::Clearing;
+  }
   bool measurementsReady() const {
     return gyroConfirmed && !calibrating && baseline.confirmed && baseline.state == BaselineState::Complete;
   }

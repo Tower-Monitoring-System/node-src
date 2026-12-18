@@ -69,8 +69,7 @@ bool MpuSampler::requestMaintenance(MaintenanceCommand command) {
       if (!current.canCalibrate) return false;
       break;
     case MaintenanceCommand::Baseline:
-      if (!current.connected || busy || !current.gyroConfirmed || !current.baseline.ready ||
-          current.baseline.state == BaselineState::Complete || current.command == CommandState::Saving) return false;
+      if (!current.canStartBaseline()) return false;
       break;
     case MaintenanceCommand::Cancel:
       if (!busy) return false;
@@ -268,8 +267,7 @@ void MpuSampler::run() {
     const bool gyroConfirmed = cal.gyroConfirmed && !calibrating;
     const bool idle = pending_ == Work::None && !calibrating && !baseline.active();
     const bool canCalibrate = connected && idle && !gyroConfirmed;
-    const bool canReset = idle && (baseline.saved.samples || calibration_.storedGyroAvailable() ||
-                                   reset_ == ResetState::Error);
+    const bool canReset = idle;
     const Snapshot result{measured, now, skippedSlots, sequence, sample.status, calibration_.state(),
                           state_, connected, cal.accelConfirmed, gyroConfirmed, calibrating, canCalibrate,
                           baseline, controlRevision_, reset_, gyroSaveFailed_, canReset};

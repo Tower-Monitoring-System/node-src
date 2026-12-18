@@ -28,7 +28,7 @@ struct BaselineView {
   BaselineRecord saved;
   BaselineState state = BaselineState::Idle;
   uint32_t collected = 0, target = 0;
-  bool ready = false, confirmed = false;
+  bool confirmed = false;
 
   bool active() const { return state >= BaselineState::WaitingStability && state <= BaselineState::Saving; }
 };
@@ -69,6 +69,5 @@ class BaselineCapture {
   imu::Vec3 stableAnchor_, captureAnchor_, gravitySum_;
   int64_t lastSeenUs_ = -1, lastEligibleUs_ = -1, deadline_ = 0, firstCollectedUs_ = -1;
   uint32_t lastSequence_ = 0;
-  bool ready_ = false;
 };
 } // namespace nodeimu

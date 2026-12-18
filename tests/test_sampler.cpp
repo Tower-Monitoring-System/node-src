@@ -135,7 +135,7 @@ void release(unsigned n) {
   if (n == 2940) {
     assert(fresh && frame.connected && frame.inclination.valid() && !frame.gyroConfirmed);
     assert(fabsf(frame.inclination.absolute.roll - 7) < .02f);
-    assert(!frame.calibrating && !frame.baseline.ready);
+    assert(!frame.calibrating && !frame.canStartBaseline());
   }
   if (n == 5100) {
     assert(frame.canCalibrate && !frame.calibrating && !frame.gyroConfirmed);
@@ -145,7 +145,7 @@ void release(unsigned n) {
   }
   if (n == 11150) {
     assert(frame.calibration == imu::CalibrationState::Timeout && frame.canCalibrate);
-    assert(!frame.calibrating && !frame.gyroConfirmed && !frame.baseline.ready);
+    assert(!frame.calibrating && !frame.gyroConfirmed && !frame.canStartBaseline());
     assert(mock::nvsWrites == 2);
     Wire.registers[0x47] = 0; Wire.registers[0x48] = 131;
     assert(active->requestMaintenance(nodeimu::MaintenanceCommand::Calibrate));
