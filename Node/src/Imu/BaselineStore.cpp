@@ -6,19 +6,29 @@
 namespace nodeimu {
 namespace {
 constexpr char kNamespace[] = "node-baseline", kKey[] = "pose";
-constexpr uint32_t kLegacyVersion = 1, kVersion = 2, kConfirmed = 1;
+constexpr uint32_t kYawVersion = 1, kAnglesVersion = 2, kVersion = 3, kConfirmed = 1;
 
-struct Record {
+struct Header {
   uint32_t version, confirmed;
+};
+struct LegacyRecord {
+  Header header;
+  imu::Angles angles;
+  uint32_t samples, frame, checksum;
+};
+struct Record {
+  Header header;
   BaselineRecord pose;
   uint32_t checksum;
 };
-static_assert(sizeof(Record) == 32 && offsetof(Record, checksum) == 28, "Unexpected baseline layout");
+static_assert(sizeof(LegacyRecord) == 32 && offsetof(LegacyRecord, checksum) == 28, "Unexpected legacy baseline layout");
+static_assert(sizeof(Record) == 44 && offsetof(Record, checksum) == 40, "Unexpected baseline layout");
 
-uint32_t crc(const Record& record) {
+template <typename T>
+uint32_t crc(const T& record) {
   const auto* bytes = reinterpret_cast<const uint8_t*>(&record);
   uint32_t crc = 0xffffffffu;
-  for (size_t i = 0; i < offsetof(Record, checksum); ++i) {
+  for (size_t i = 0; i < offsetof(T, checksum); ++i) {
     crc ^= bytes[i];
     for (unsigned bit = 0; bit < 8; ++bit)
       crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
@@ -29,7 +39,10 @@ uint32_t crc(const Record& record) {
 bool validAngle(float angle) { return isfinite(angle) && fabsf(angle) <= 180.001f; }
 
 bool valid(const BaselineRecord& pose) {
-  return pose.samples && validAngle(pose.angles.roll) && validAngle(pose.angles.pitch) &&
+  const bool temperatureValid = (isnan(pose.temperatureC) && isnan(pose.minTemperatureC) && isnan(pose.maxTemperatureC)) ||
+      (isfinite(pose.minTemperatureC) && isfinite(pose.maxTemperatureC) &&
+       pose.minTemperatureC <= pose.temperatureC && pose.temperatureC <= pose.maxTemperatureC);
+  return temperatureValid && pose.samples && validAngle(pose.angles.roll) && validAngle(pose.angles.pitch) &&
          validAngle(pose.angles.tilt) && pose.angles.tilt >= 0;
 }
 } // namespace
@@ -57,20 +70,29 @@ uint32_t baselineFrame(const imu::CalibrationData& calibration) {
 
 bool readBaseline(BaselineRecord& result) {
   Preferences nvs;
-  Record record{};
-  if (!nvs.begin(kNamespace, true) || nvs.getBytesLength(kKey) != sizeof(record) ||
-      nvs.getBytes(kKey, &record, sizeof(record)) != sizeof(record) ||
-      record.confirmed != kConfirmed || crc(record) != record.checksum) return false;
-  auto pose = record.pose;
-  if (record.version == kLegacyVersion && validAngle(pose.angles.roll) &&
-      validAngle(pose.angles.pitch) && validAngle(pose.angles.tilt)) {
-    // Legacy pitch folds past 90 degrees when inverted. The pitch magnitude
-    // and roll recover the gravity direction's inclination without the old Z.
-    const float legacyPitchMagnitude = fabsf(pose.angles.pitch);
-    const float pitch = legacyPitchMagnitude > 90.0f ? 180.0f - legacyPitchMagnitude : legacyPitchMagnitude;
-    const auto gravity = imu::tilt::gravityVector({pose.angles.roll, pitch, NAN});
-    pose.angles.tilt = imu::tilt::fromGravity(gravity).tilt;
-  } else if (record.version != kVersion) {
+  if (!nvs.begin(kNamespace, true)) return false;
+  BaselineRecord pose;
+  const auto size = nvs.getBytesLength(kKey);
+  if (size == sizeof(Record)) {
+    Record record{};
+    if (nvs.getBytes(kKey, &record, sizeof(record)) != sizeof(record) ||
+        record.header.version != kVersion || record.header.confirmed != kConfirmed ||
+        crc(record) != record.checksum) return false;
+    pose = record.pose;
+  } else if (size == sizeof(LegacyRecord)) {
+    LegacyRecord record{};
+    if (nvs.getBytes(kKey, &record, sizeof(record)) != sizeof(record) ||
+        record.header.confirmed != kConfirmed || crc(record) != record.checksum ||
+        (record.header.version != kYawVersion && record.header.version != kAnglesVersion)) return false;
+    pose = {record.angles, record.samples, record.frame};
+    if (record.header.version == kYawVersion && validAngle(pose.angles.roll) &&
+        validAngle(pose.angles.pitch) && validAngle(pose.angles.tilt)) {
+      const float legacy = fabsf(pose.angles.pitch);
+      const float pitch = legacy > 90.0f ? 180.0f - legacy : legacy;
+      const auto gravity = imu::tilt::gravityVector({pose.angles.roll, pitch, NAN});
+      pose.angles.tilt = imu::tilt::fromGravity(gravity).tilt;
+    }
+  } else {
     return false;
   }
   if (!valid(pose)) return false;
@@ -82,7 +104,7 @@ bool writeBaseline(const BaselineRecord& pose) {
   if (!valid(pose)) return false;
   Preferences nvs;
   if (!nvs.begin(kNamespace)) return false;
-  Record record{kVersion, kConfirmed, pose, 0};
+  Record record{{kVersion, kConfirmed}, pose, 0};
   record.checksum = crc(record);
   return nvs.putBytes(kKey, &record, sizeof(record)) == sizeof(record);
 }

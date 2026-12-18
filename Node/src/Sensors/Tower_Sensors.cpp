@@ -1,9 +1,7 @@
 #include "Tower_Sensors.h"
 
-#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 namespace {
@@ -18,21 +16,6 @@ int formatMountVector(char* line, size_t capacity, unsigned long sequence, const
                   precision, mounted.x, precision, mounted.y, precision, mounted.z);
 }
 
-bool readFaceCalibration(const char* cursor, imu::AccelCalibration& coefficients) {
-  imu::Vec3 faces[6];
-  for (auto& face : faces) {
-    float* const components[] = {&face.x, &face.y, &face.z};
-    for (float* component : components) {
-      char* end;
-      *component = strtof(cursor, &end);
-      if (end == cursor || !isfinite(*component) || (*end && !isspace(static_cast<unsigned char>(*end))))
-        return false;
-      cursor = end;
-    }
-  }
-  while (isspace(static_cast<unsigned char>(*cursor))) ++cursor;
-  return *cursor == 0 && imu::AccelCalibration::fromSixFaces(faces, coefficients);
-}
 const char* commandStatus(nodeimu::CommandState state) {
   static constexpr const char* labels[] = {"idle", "saving", "saved", "storage error", "unchanged"};
   return labels[static_cast<unsigned>(state)];
@@ -211,6 +194,12 @@ void TowerSensors::handleImuCommand() {
                   unsigned(sample.calibration), unsigned(sample.sampleStatus),
                   unsigned(sample.inclination.state), commandStatus(sample.command),
                   static_cast<unsigned long>(sample.skippedSlots));
+    const auto& baseline = sample.baseline.saved;
+    const bool confirmed = sample.baseline.confirmed;
+    Serial.printf("[IMU] dieC=%.2f gyroCalC=%.2f baselineC=%.2f minC=%.2f maxC=%.2f\n",
+                  sample.imuTemperatureC, sample.gyroBiasTemperatureC,
+                  confirmed ? baseline.temperatureC : NAN, confirmed ? baseline.minTemperatureC : NAN,
+                  confirmed ? baseline.maxTemperatureC : NAN);
   } else if (strcmp(_imuCommand, "IMU MOUNT ON") == 0) {
     _mountTrace = true;
     _mountLine = kMountLineCount;
@@ -218,10 +207,6 @@ void TowerSensors::handleImuCommand() {
     _mountRequestedAt = millis();
   } else if (strcmp(_imuCommand, "IMU MOUNT OFF") == 0) {
     _mountTrace = false;
-  } else if (strncmp(_imuCommand, "IMU ACC6 ", 9) == 0) {
-    imu::AccelCalibration a;
-    Serial.println(readFaceCalibration(_imuCommand + 9, a) && _mpu.requestAccelerometer(a)
-                       ? "[IMU] Six-face calibration queued" : "[IMU] Six-face samples invalid or busy");
   } else if (strncmp(_imuCommand, "IMU ACC ", 8) == 0) {
     imu::AccelCalibration a;
     char extra;
@@ -281,8 +266,9 @@ void TowerSensors::serviceMountTrace(uint32_t now) {
       break;
     }
     default:
-      length = snprintf(line, sizeof(line), "[MOUNT %lu] deg abs=%.4f/%.4f/%.4f\n",
-                        seq, reading.absolute.roll, reading.absolute.pitch, reading.absolute.tilt);
+      length = snprintf(line, sizeof(line), "[MOUNT %lu] deg abs=%.4f/%.4f/%.4f dieC=%.2f gyroCalC=%.2f\n",
+                        seq, reading.absolute.roll, reading.absolute.pitch, reading.absolute.tilt,
+                        sample.temperatureC, cal.gyroBiasTemperatureC);
       break;
   }
   if (length > 0 && static_cast<size_t>(length) < sizeof(line)) {

@@ -128,25 +128,26 @@ void release(unsigned n) {
   }
   if (n == 2844) {
     assert(fresh && !frame.connected && !frame.inclination.valid());
-    assert(!frame.calibrating && !frame.gyroConfirmed && !frame.measurementsReady());
+    assert(!frame.calibrating && frame.gyroConfirmed && !frame.measurementsReady());
     Wire.available = true;
   }
   if (n == 2939) active->requestMountReading();
   if (n == 2940) {
-    assert(fresh && frame.connected && frame.inclination.valid() && !frame.gyroConfirmed);
+    assert(fresh && frame.connected && frame.inclination.valid() && frame.gyroConfirmed);
     assert(fabsf(frame.inclination.absolute.roll - 7) < .02f);
-    assert(!frame.calibrating && !frame.canStartBaseline());
+    assert(!frame.calibrating && frame.canStartBaseline());
+    assert(active->requestMaintenance(nodeimu::MaintenanceCommand::Reset));
   }
   if (n == 5100) {
     assert(frame.canCalibrate && !frame.calibrating && !frame.gyroConfirmed);
-    assert(mock::nvsWrites == 2);
+    assert(mock::nvsWrites == 3);
     Wire.registers[0x47] = 0x7f; Wire.registers[0x48] = 0xff; // No valid gyro frame before the deadline.
     assert(active->requestMaintenance(nodeimu::MaintenanceCommand::Calibrate));
   }
   if (n == 11150) {
     assert(frame.calibration == imu::CalibrationState::Timeout && frame.canCalibrate);
     assert(!frame.calibrating && !frame.gyroConfirmed && !frame.canStartBaseline());
-    assert(mock::nvsWrites == 2);
+    assert(mock::nvsWrites == 3);
     Wire.registers[0x47] = 0; Wire.registers[0x48] = 131;
     assert(active->requestMaintenance(nodeimu::MaintenanceCommand::Calibrate));
   }
@@ -192,7 +193,7 @@ int main() {
   active = &rebooted;
   assert(rebooted.begin(18, 19));
   simulate();
-  assert(mock::nvsWrites == 3); // Initial coefficients, confirmed gyro, updated accelerometer.
+  assert(mock::nvsWrites == 4); // Initial coefficients, confirmed gyro, explicit reset and updated accelerometer.
   for (const auto& record : earlierRecords) assert(mock::nvs.at(record.first) == record.second);
   imu::CalibrationData stored;
   assert(imu::readCalibration(stored) && stored.accel.offsetG.y == -.017f);

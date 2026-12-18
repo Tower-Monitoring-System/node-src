@@ -16,12 +16,14 @@ struct BaselineSettings {
   float maxRawDeviationG = 0.016f;
   float maxAccelSdG = 0.005f;
   float maxGyroSdDps = 0.20f;
+  float maxSegmentDriftChord = 0.001745329f; // Chord for 0.10 degrees.
 };
 
 struct BaselineRecord {
   imu::Angles angles; // X roll, Y legacy pitch, Z absolute spatial tilt.
   uint32_t samples = 0;
   uint32_t frame = 0;
+  float temperatureC = NAN, minTemperatureC = NAN, maxTemperatureC = NAN;
 };
 
 struct BaselineView {
@@ -60,13 +62,15 @@ class BaselineCapture {
   };
 
   void resetStability();
+  bool acceptSegment();
   void reject(BaselineState reason);
   const BaselineSettings settings_;
   const uint32_t target_;
   BaselineState state_ = BaselineState::Idle;
   BaselineRecord saved_, pending_;
-  Evidence stability_, capture_;
-  imu::Vec3 stableAnchor_, captureAnchor_, gravitySum_;
+  Evidence stability_, capture_, segment_;
+  imu::Vec3 stableAnchor_, captureAnchor_, gravitySum_, firstSegmentDirection_;
+  float temperatureC_ = NAN, minTemperatureC_ = NAN, maxTemperatureC_ = NAN;
   int64_t lastSeenUs_ = -1, lastEligibleUs_ = -1, deadline_ = 0, firstCollectedUs_ = -1;
   uint32_t lastSequence_ = 0;
 };

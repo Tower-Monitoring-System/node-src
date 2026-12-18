@@ -139,9 +139,9 @@ void onRelease(unsigned slot) {
   }
   if (slot == 780) {
     imu::CalibrationData stored;
-    assert(imu::readCalibration(stored) && stored.accelConfirmed);
-    assert(fabsf(stored.accel.crossAxis.yx + .002f) < 1e-6f);
-    assert(mock::serialOutput.find(" mat=1\n") != std::string::npos);
+    assert(!imu::readCalibration(stored));
+    assert(mock::serialOutput.find(" mat=0\n") != std::string::npos);
+    assert(mock::serialOutput.find("dieC=36.53") != std::string::npos);
     assert(!test::display.awake);
   }
   if (slot == 889) assert(!maintenance.ownsAdc2());
@@ -175,6 +175,6 @@ int main() {
     mock::samplingTask(mock::context);
     assert(false);
   } catch (const mock::EndSimulation&) {
-    std::puts("Node loop: GPIO23 hold, ADC2 pause and restore, OLED, ACC6 and relay passed");
+    std::puts("Node loop: GPIO23 hold, ADC2 pause and restore, OLED, gyro-only operation and relay passed");
   }
 }

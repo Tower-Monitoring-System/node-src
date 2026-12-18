@@ -22,7 +22,12 @@ bool MpuSampler::begin(int8_t sda, int8_t scl) {
   if (driver_ || !snapshot_.begin() || !accelerometerCommands_.begin() || !mountReading_.begin() ||
       !maintenanceCommands_.begin() || !storageWrites_.begin() || !storageResults_.begin()) return false;
   imu::CalibrationData restored;
-  if (imu::readCalibration(restored)) calibration_.load(restored);
+  if (imu::readCalibration(restored)) {
+    // Matrix profiles belong to the six-face lab path. Keep a measured legacy
+    // diagonal profile if present; an uncalibrated accelerometer stays unmarked.
+    if (!restored.accel.crossAxis.empty()) restored.accelConfirmed = false;
+    calibration_.load(restored);
+  }
   baselineFrame_ = baselineFrame(calibration_.data());
   BaselineRecord baseline;
   if (readBaseline(baseline)) baseline_.restore(baseline);
@@ -56,7 +61,7 @@ bool MpuSampler::requestAccelerometer(imu::AccelCalibration coefficients) {
       (current.command == CommandState::Saving || current.calibrating || current.baseline.active() ||
        current.reset == ResetState::Clearing))
     return false;
-  return coefficients.valid() && accelerometerCommands_.send(coefficients);
+  return coefficients.crossAxis.empty() && coefficients.valid() && accelerometerCommands_.send(coefficients);
 }
 
 bool MpuSampler::requestMaintenance(MaintenanceCommand command) {
@@ -72,7 +77,7 @@ bool MpuSampler::requestMaintenance(MaintenanceCommand command) {
       if (!current.canStartBaseline()) return false;
       break;
     case MaintenanceCommand::Cancel:
-      if (!busy) return false;
+      if (!current.canCancel()) return false;
       break;
     case MaintenanceCommand::Reset:
       if (!current.canReset || busy) return false;
@@ -87,7 +92,7 @@ void MpuSampler::serviceStorage() {
   bool saved = false;
   switch (request.work) {
     case Work::Baseline: saved = writeBaseline(request.baseline); break;
-    case Work::Reset: saved = clearBaseline() && imu::writeCalibration(request.calibration); break;
+    case Work::Reset: saved = imu::writeCalibration(request.calibration) && clearBaseline(); break;
     case Work::Gyro:
     case Work::Accelerometer: saved = imu::writeCalibration(request.calibration); break;
     case Work::None: return;
@@ -116,20 +121,29 @@ void MpuSampler::applyStorageResult(int64_t now) {
   StorageResult result{};
   // An acknowledgement from a cancelled or timed-out write cannot advance the current workflow.
   const bool received = storageResults_.take(result) && result.id == storageId_;
-  const bool expired = pending_ != Work::Accelerometer && now >= storageDeadline_;
-  if (pending_ == Work::None || (!received && !expired)) return;
-
-  const bool saved = received && !expired && result.saved;
+  if (pending_ == Work::None) return;
+  if (!received) {
+    // A queued write can expire. Once the loop has taken it, wait for the
+    // authoritative flash result so the on-screen and reboot states agree.
+    if (pending_ == Work::Accelerometer || now < storageDeadline_) return;
+    StorageRequest queued;
+    if (!storageWrites_.take(queued) || queued.id != storageId_) return;
+  }
+  const bool saved = received && result.saved;
   switch (pending_) {
     case Work::Baseline:
       baseline_.finishWrite(saved);
-      if (!saved) invalidateGyro();
       break;
     case Work::Gyro:
       gyroSaveFailed_ = !saved;
       if (!saved) invalidateGyro();
       break;
     case Work::Reset:
+      if (saved) {
+        calibration_.load(pendingCalibration_);
+        baseline_.clear();
+        gyroSaveFailed_ = false;
+      }
       reset_ = saved ? ResetState::Cleared : ResetState::Error;
       break;
     case Work::Accelerometer:
@@ -164,25 +178,18 @@ void MpuSampler::queueAccelerometerWrite(int64_t now) {
 
 void MpuSampler::updateMaintenance(const imu::Sample& sample, const Inclination& measured, int64_t now) {
   const bool enabled = maintenance_.load(std::memory_order_acquire);
-  if (!enabled && (calibration_.active() || pending_ == Work::Gyro)) {
-    if (pending_ == Work::Gyro) discardStorage();
-    invalidateGyro();
-  }
+  if (!enabled && calibration_.active()) invalidateGyro();
 
   MaintenanceCommand command{};
   const bool requested = maintenanceCommands_.take(command) && enabled;
   if (requested) ++controlRevision_;
   if (requested && command == MaintenanceCommand::Cancel) {
-    if (pending_ == Work::Gyro || pending_ == Work::Baseline) discardStorage();
     if (baseline_.active()) baseline_.cancel();
-    else baseline_.restart();
-    invalidateGyro();
+    else if (calibration_.active()) invalidateGyro();
   }
 
-  const bool wasActive = baseline_.active();
   const bool calibrating = calibration_.active() || pending_ != Work::None;
   baseline_.observe(sample, measured, calibration_.data(), enabled, connected_, calibrating, now);
-  if (wasActive && !baseline_.active()) invalidateGyro();
 
   if (requested && !baseline_.active() && !calibrating) {
     if (command == MaintenanceCommand::Calibrate && connected_) {
@@ -192,17 +199,14 @@ void MpuSampler::updateMaintenance(const imu::Sample& sample, const Inclination&
       gyroSaveFailed_ = false;
       calibration_.start(now);
     } else if (command == MaintenanceCommand::Baseline) {
-      if (baseline_.state() != BaselineState::Complete &&
-          !baseline_.start(now, connected_ && calibration_.data().gyroConfirmed)) invalidateGyro();
+      if (!baseline_.view(baselineFrame_).confirmed)
+        baseline_.start(now, connected_ && calibration_.data().gyroConfirmed);
     } else if (command == MaintenanceCommand::Reset) {
       calibration_.cancel();
       pendingCalibration_ = calibration_.data();
       pendingCalibration_.gyroConfirmed = false;
       pendingCalibration_.gyroBiasDps = {};
       pendingCalibration_.gyroBiasTemperatureC = NAN;
-      calibration_.load(pendingCalibration_);
-      baseline_.clear();
-      gyroSaveFailed_ = false;
       reset_ = ResetState::Clearing;
       startStorage(Work::Reset, now);
     }
@@ -211,7 +215,6 @@ void MpuSampler::updateMaintenance(const imu::Sample& sample, const Inclination&
   BaselineRecord record;
   if (baseline_.state() == BaselineState::Validating) {
     if (baseline_.takeWrite(baselineFrame_, record)) startStorage(Work::Baseline, now, record);
-    else invalidateGyro();
   }
 }
 
@@ -242,10 +245,7 @@ void MpuSampler::run() {
     const bool connected = driver_->connected();
     if (connected_ && !connected) {
       inclination_.interrupt();
-      if (pending_ == Work::Gyro || pending_ == Work::Baseline) discardStorage();
-      if (baseline_.active()) baseline_.cancel();
-      else baseline_.restart();
-      invalidateGyro();
+      if (calibration_.active()) invalidateGyro();
     }
     connected_ = connected;
     applyStorageResult(now);
@@ -270,7 +270,8 @@ void MpuSampler::run() {
     const bool canReset = idle;
     const Snapshot result{measured, now, skippedSlots, sequence, sample.status, calibration_.state(),
                           state_, connected, cal.accelConfirmed, gyroConfirmed, calibrating, canCalibrate,
-                          baseline, controlRevision_, reset_, gyroSaveFailed_, canReset};
+                          baseline, controlRevision_, reset_, gyroSaveFailed_, canReset, sample.temperatureC,
+                          cal.gyroBiasTemperatureC, pending_ == Work::Gyro};
     snapshot_.publish(result);
   }
 }

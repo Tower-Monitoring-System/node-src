@@ -184,7 +184,7 @@ function buttons() {
   const clearCancel = $('clearCancel');
   text('clearCancel', clearing ? 'Clearing…' : running ? 'Cancel' : 'Clear');
   clearCancel.dataset.action = running ? 'cancel' : 'reset';
-  clearCancel.disabled = Boolean(pending || clearing || !(running || s?.canReset));
+  clearCancel.disabled = Boolean(pending || clearing || !(running ? s?.canCancel : s?.canReset));
 }
 function render(s) {
   latest = s;
@@ -195,10 +195,11 @@ function render(s) {
   if (!s.fresh) state = 'Measurement unavailable';
   else if (s.reset === 'clearing') state = 'Clearing calibration…';
   else if (s.reset === 'error') state = 'Clear failed · press Clear to retry';
-  else if (!s.connected) state = 'MPU6050 unavailable · calibrate after reconnecting';
+  else if (!s.connected) state = 'MPU6050 unavailable · waiting for reconnect';
   else if (s.calibrating) state = 'Calibrating gyro';
   else if (b.active) state = b.state === 'Waiting for stability' ? 'Hold Node still' : b.state;
   else if (s.ready) state = 'Ready';
+  else if (failed && s.gyro) state = b.state + ' · press Set baseline to retry';
   else if (s.gyro) state = 'Press Set baseline';
   else if (s.reset === 'cleared') state = 'Calibration cleared · press Calibrate';
   else if (s.gyroSaveFailed) state = 'Calibration save failed · press Calibrate to retry';
@@ -209,7 +210,7 @@ function render(s) {
   text('state',state);
   $('state').classList.toggle('ready', Boolean(s.fresh && s.ready));
   const showLive = s.fresh && s.connected;
-  const showBaseline = showLive && s.ready && !pending;
+  const showBaseline = s.fresh && b.confirmed && !pending;
   ['roll','pitch','spatialTilt'].forEach((id,i) => text(id,format(showLive ? s.live[i] : null)));
   ['baseX','baseY','baseZ'].forEach((id,i) => text(id,format(showBaseline ? b.angles[i] : null)));
   text('baselineState', showBaseline ? 'Confirmed · ' + b.savedSamples + ' samples' : b.active ? b.state : 'Baseline unset');

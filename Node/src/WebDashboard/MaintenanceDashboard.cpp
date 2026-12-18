@@ -107,25 +107,26 @@ esp_err_t MaintenanceDashboard::snapshot(httpd_req_t* request) {
   number(x, valid ? s.inclination.absolute.roll : NAN);
   number(y, valid ? nodeimu::legacyPitch(s.inclination) : NAN);
   number(z, valid ? s.inclination.absolute.tilt : NAN);
-  number(bx, ready ? b.saved.angles.roll : NAN);
-  number(by, ready ? b.saved.angles.pitch : NAN);
-  number(bz, ready ? b.saved.angles.tilt : NAN);
+  const bool confirmed = fresh && b.confirmed;
+  number(bx, confirmed ? b.saved.angles.roll : NAN);
+  number(by, confirmed ? b.saved.angles.pitch : NAN);
+  number(bz, confirmed ? b.saved.angles.tilt : NAN);
   char body[720];
   const int n = snprintf(body, sizeof(body),
     "{\"fresh\":%s,\"connected\":%s,\"seq\":%lu,\"timeUs\":%lld,\"live\":[%s,%s,%s],"
-    "\"ready\":%s,\"controlRevision\":%lu,\"reset\":\"%s\",\"canReset\":%s,\"gyroSaveFailed\":%s,\"calibrationCancelled\":%s,"
+    "\"ready\":%s,\"controlRevision\":%lu,\"reset\":\"%s\",\"canReset\":%s,\"canCancel\":%s,\"gyroSaveFailed\":%s,\"calibrationCancelled\":%s,"
     "\"calibrating\":%s,\"gyro\":%s,\"calibrationTimedOut\":%s,\"canCalibrate\":%s,\"canBaseline\":%s,"
     "\"baseline\":{\"state\":\"%s\",\"active\":%s,\"confirmed\":%s,\"savedSamples\":%lu,"
     "\"collected\":%lu,\"target\":%lu,\"angles\":[%s,%s,%s]}}",
     flag(fresh), flag(fresh && s.connected), static_cast<unsigned long>(s.sequence),
     static_cast<long long>(s.timeUs), x, y, z, flag(ready), static_cast<unsigned long>(s.controlRevision),
-    resetName(s.reset), flag(fresh && s.canReset), flag(s.gyroSaveFailed),
+    resetName(s.reset), flag(fresh && s.canReset), flag(fresh && s.canCancel()), flag(s.gyroSaveFailed),
     flag(s.calibration == imu::CalibrationState::Cancelled),
     flag(fresh && s.calibrating), flag(fresh && s.gyroConfirmed),
     flag(s.calibration == imu::CalibrationState::Timeout), flag(fresh && s.canCalibrate),
     flag(fresh && s.canStartBaseline()), stateName(b.state),
-    flag(fresh && b.active()), flag(ready), static_cast<unsigned long>(ready ? b.saved.samples : 0),
-    static_cast<unsigned long>(fresh && (b.active() || ready) ? b.collected : 0),
+    flag(fresh && b.active()), flag(confirmed), static_cast<unsigned long>(confirmed ? b.saved.samples : 0),
+    static_cast<unsigned long>(confirmed ? b.saved.samples : fresh && b.active() ? b.collected : 0),
     static_cast<unsigned long>(b.target), bx, by, bz);
   if (n < 0 || static_cast<size_t>(n) >= sizeof(body)) return reply(request, "500 Internal Server Error", "{}");
   return reply(request, "200 OK", body);

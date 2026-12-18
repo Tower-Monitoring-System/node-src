@@ -18,6 +18,7 @@ async function main() {
     fresh:true, connected:true, seq:1, timeUs:20000, live:[1.23456,-2.34567,12.34567],
     gyro:false, calibrating:false, calibrationTimedOut:false, canCalibrate:true, canBaseline:false,
     ready:false, reset:'idle', canReset:true, controlRevision:0,
+    get canCancel() { return this.calibrating || (this.baseline.active && this.baseline.state !== 'Saving'); },
     baseline:{state:'Idle', active:false, confirmed:false, collected:0, target:1500, savedSamples:0,
       angles:[null,null,null]}
   };
@@ -44,20 +45,11 @@ async function main() {
   const temp = await fs.realpath(os.tmpdir());
   const profile = await fs.mkdtemp(path.join(temp, 'tower-dashboard-'));
   const chrome = spawn(browser, ['--headless=new','--disable-gpu','--disable-background-networking',
-    '--remote-debugging-pipe','--user-data-dir=' + profile],
-    {stdio:['ignore','ignore','ignore','pipe','pipe'], windowsHide:true});
-  let id = 0, buffer = '';
+    '--remote-debugging-port=0','--user-data-dir=' + profile],
+    {stdio:'ignore', windowsHide:true});
+  let socket, id = 0;
   const pending = new Map();
-  chrome.stdio[4].setEncoding('utf8').on('data',chunk => {
-    buffer += chunk;
-    let end;
-    while ((end = buffer.indexOf('\0')) !== -1) {
-      const m = JSON.parse(buffer.slice(0,end));
-      buffer = buffer.slice(end + 1);
-      const callback = pending.get(m.id);
-      if (callback) { pending.delete(m.id); callback(m); }
-    }
-  });
+
   function cdp(method,params = {},sessionId) {
     return new Promise((resolve,reject) => {
       const sequence = ++id;
@@ -67,11 +59,30 @@ async function main() {
         if (reply.error) reject(Error(reply.error.message));
         else resolve(reply.result);
       });
-      chrome.stdio[3].write(JSON.stringify({id:sequence,method,params,sessionId}) + '\0');
+      socket.send(JSON.stringify({id:sequence,method,params,sessionId}));
     });
   }
 
   try {
+    const portFile = path.join(profile, 'DevToolsActivePort');
+    let endpoint;
+    for (let i = 0; i < 100 && !endpoint; i++) {
+      try {
+        const [port, route] = (await fs.readFile(portFile, 'utf8')).trim().split(/\r?\n/);
+        if (route) endpoint = `ws://127.0.0.1:${port}${route}`;
+      } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      if (!endpoint) await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    if (!endpoint) throw Error('Chrome did not expose a local DevTools endpoint');
+    socket = new WebSocket(endpoint);
+    await once(socket, 'open');
+    socket.addEventListener('message', event => {
+      const message = JSON.parse(event.data);
+      const callback = pending.get(message.id);
+      if (!callback) return;
+      pending.delete(message.id);
+      callback(message);
+    });
     const {targetId} = await cdp('Target.createTarget',{url:'about:blank'});
     const {sessionId} = await cdp('Target.attachToTarget',{targetId,flatten:true});
     const send = (method,params) => cdp(method,params,sessionId);
@@ -139,25 +150,26 @@ async function main() {
     await waitFor(cancelAvailable + " && document.querySelector('#state').textContent === 'Hold Node still'");
     Object.assign(state.baseline,{state:'Collecting',active:true,collected:636});
     await waitFor("document.querySelector('#progress').value === 636 && !document.querySelector('#clearCancel').disabled");
-    Object.assign(state,{gyro:false,canCalibrate:true});
+    state.canBaseline = true;
     Object.assign(state.baseline,{state:'Motion detected',active:false,collected:636});
-    await waitFor("document.querySelector('#state').textContent === 'Motion detected · press Calibrate to retry' && document.querySelector('#progress').value === 0 && document.querySelector('#baselineSpinner').hidden");
+    await waitFor("document.querySelector('#state').textContent === 'Motion detected · press Set baseline to retry' && document.querySelector('#progress').value === 0 && document.querySelector('#baselineSpinner').hidden");
     assert(await evalJs(liveVisible + ' && ' + baselineHidden));
 
-    await evalJs("document.querySelector('#calibrate').click()");
-    Object.assign(state,{gyro:true,canCalibrate:false,canBaseline:true});
-    Object.assign(state.baseline,{state:'Idle',collected:0});
     await waitFor("!document.querySelector('#setBase').disabled");
     await evalJs("document.querySelector('#setBase').click()");
     state.canBaseline = false;
     Object.assign(state.baseline,{state:'Saving',active:true,collected:1501});
-    await waitFor("document.querySelector('#progress').value === 1500 && !document.querySelector('#clearCancel').disabled");
+    await waitFor("document.querySelector('#progress').value === 1500 && document.querySelector('#clearCancel').disabled");
     assert(await evalJs(liveVisible + ' && ' + baselineHidden + " && document.querySelector('#samples').textContent === '1500 / 1500 valid samples'"));
     state.ready = true;
     Object.assign(state.baseline,{state:'Complete',active:false,confirmed:true,savedSamples:1500,
       angles:[1.23456789,-2.34567891,12.3456789]});
     await waitFor("['baseX','baseY','baseZ'].map(id => document.getElementById(id).textContent).join(',') === '1.235,-2.346,12.346'");
     assert(await evalJs("count > 0 && " + clearAvailable));
+    Object.assign(state,{ready:false,gyro:false,canCalibrate:true});
+    Object.assign(state.baseline,{state:'Idle',collected:0});
+    await waitFor("document.querySelector('#baseX').textContent === '1.235' && document.querySelector('#setBase').disabled");
+    Object.assign(state,{ready:true,gyro:true,canCalibrate:false});
 
     await evalJs("window.confirm = () => false; document.querySelector('#clearCancel').click()");
     assert.equal(actions.at(-1),'baseline');
@@ -172,10 +184,11 @@ async function main() {
     await waitFor("document.querySelector('#roll').textContent === '—'");
     Object.assign(state,{fresh:true,connected:true});
     await waitFor(liveVisible + ' && ' + baselineHidden);
-    assert.deepEqual(actions,['reset','calibrate','calibrate','cancel','calibrate','baseline','calibrate','baseline','reset']);
+    assert.deepEqual(actions,['reset','calibrate','calibrate','cancel','calibrate','baseline','baseline','reset']);
     console.log('Dashboard passed on desktop and mobile: manual sequence, stalled acknowledgement, motion abort, visibility, cancel and confirmed reset');
     await cdp('Browser.close').catch(() => {});
   } finally {
+    socket?.close();
     if (chrome.exitCode === null && chrome.signalCode === null) chrome.kill();
     server.close();
     if (chrome.exitCode === null && chrome.signalCode === null) await once(chrome,'exit');

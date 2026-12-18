@@ -24,6 +24,7 @@ struct Fixture {
     angle.absolute = imu::tilt::fromGravity(angle.gravity);
     angle.state = InclinationState::Ready;
     sample.status = SampleStatus::Valid;
+    sample.temperatureC = 28;
     const auto g = angle.gravity;
     sample.accelerationG = {g.x, -g.y, -g.z};
   }
@@ -68,7 +69,9 @@ void testCaptureAndStore() {
   assert(mock::nvsWrites == 1 && f.view().saved.samples == 10);
   auto& stored = mock::nvs.at("node-baseline/pose");
   const auto current = stored;
-  assert(stored.size() == 32 && stored[0] == 2);
+  assert(stored.size() == 44 && stored[0] == 3);
+  assert(record.temperatureC == 28 && record.minTemperatureC == 28 && record.maxTemperatureC == 28);
+  stored.resize(32);
   stored[0] = 1;
   const float oldAzimuth = -45.0f;
   memcpy(stored.data() + 16, &oldAzimuth, sizeof(oldAzimuth));
@@ -84,6 +87,7 @@ void testCaptureAndStore() {
   assert(readBaseline(migrated) && migrated.samples == record.samples && migrated.frame == frame);
   assert(migrated.angles.roll == record.angles.roll && migrated.angles.pitch == record.angles.pitch);
   assert(fabsf(migrated.angles.tilt - 177) < .002f && mock::nvsWrites == 1);
+  assert(isnan(migrated.temperatureC));
   stored = current;
 
   Fixture boot;
@@ -91,6 +95,7 @@ void testCaptureAndStore() {
   assert(readBaseline(recovered));
   boot.capture.restore(recovered);
   assert(boot.view().confirmed && boot.view().saved.angles.roll == record.angles.roll);
+  assert(boot.view().saved.temperatureC == 28);
   boot.cal.gyroBiasDps.z = .32f;
   assert(boot.view().confirmed);
   boot.cal.accelConfirmed = true;
@@ -125,7 +130,7 @@ void testStabilityWait() {
   f.tick();
   assert(f.view().state == BaselineState::WaitingStability && !f.view().collected);
   f.sample.gyroDps.x = 0;
-  f.tick();
+  f.tick(); f.tick(); f.tick();
   assert(f.view().state == BaselineState::Collecting && f.view().collected == 1);
   f.sample.gyroDps.x = .55f;
   f.tick();
@@ -156,10 +161,8 @@ void testRejection() {
   assert(f.view().collected == 1);
   f.sample.status = SampleStatus::I2cError;
   f.tick();
-  assert(f.view().collected == 1);
-  f.sample.status = SampleStatus::Valid;
-  f.tick();
   assert(f.view().state == BaselineState::InvalidSample);
+  f.sample.status = SampleStatus::Valid;
   f.start(); f.tick(); f.tick(true, true);
   assert(f.view().state == BaselineState::InvalidSample);
   f.start(); f.tick(); f.enabled = false; f.tick();
@@ -188,110 +191,87 @@ void testRejection() {
   assert(f.view().state == BaselineState::Motion);
 }
 
+void testSlowDriftAndInvalidTemperature() {
+  Fixture f;
+  f.start();
+  f.tick();
+  const auto initial = f.angle.absolute;
+  for (int i = 1; i <= 9; ++i) {
+    const auto g = imu::tilt::gravityVector({initial.roll - i*.025f, initial.pitch, NAN});
+    f.sample.accelerationG = {g.x, -g.y, -g.z};
+    f.angle.gravity = g;
+    f.angle.absolute = imu::tilt::fromGravity(g);
+    f.tick();
+  }
+  assert(f.view().state == BaselineState::Motion && !f.view().confirmed);
+  f.start(); f.tick();
+  f.sample.temperatureC = NAN;
+  f.tick();
+  assert(f.view().state == BaselineState::InvalidSample);
+  f.sample.temperatureC = 28;
+  f.start(); f.tick();
+  ++f.sample.sequence;
+  f.tick();
+  assert(f.view().state == BaselineState::InvalidSample);
+}
+
 MpuSampler sampler(Wire, 0x68);
-bool allowStorage = true, savingSeen = false, completed = false;
+bool allowStorage = true;
 float beforeRoll = 0, beforeTilt = 0;
 void sampleSlot(unsigned n) {
   Snapshot s;
   sampler.snapshot(s);
   if (n == 20) {
     sampler.setMaintenance(true);
-    assert(!s.calibrating && !s.gyroConfirmed && !s.measurementsReady());
-    assert(s.baseline.confirmed && s.canReset); // The saved pose cannot unlock fresh readings.
+    assert(!s.gyroConfirmed && s.baseline.confirmed && !s.measurementsReady());
+    assert(s.baseline.saved.angles.roll == 5 && !s.canStartBaseline());
+    assert(sampler.requestMaintenance(MaintenanceCommand::Calibrate));
+  } else if (n == 2030) {
+    assert(s.measurementsReady() && s.baseline.saved.samples == 1234 && !s.canStartBaseline());
     assert(!sampler.requestMaintenance(MaintenanceCommand::Baseline));
     assert(sampler.requestMaintenance(MaintenanceCommand::Reset));
-  }
-  if (n == 25) {
-    assert(s.reset == ResetState::Cleared && !s.baseline.saved.samples);
-    assert(s.canReset && s.canCalibrate && sampler.requestMaintenance(MaintenanceCommand::Calibrate));
-  }
-  if (n == 35) {
-    assert(s.calibrating && !sampler.requestMaintenance(MaintenanceCommand::Baseline));
-    assert(!sampler.requestMaintenance(MaintenanceCommand::Reset));
-    assert(sampler.requestMaintenance(MaintenanceCommand::Cancel));
-  }
-  if (n == 45) {
-    assert(!s.calibrating && s.calibration == imu::CalibrationState::Cancelled);
+    mock::failWrite = true;
+  } else if (n == 2035) {
+    assert(s.reset == ResetState::Error && s.measurementsReady() && s.baseline.confirmed);
+    mock::failWrite = false;
+    Wire.respondingAddress = 0;
+  } else if (n == 2050) {
+    assert(!s.connected && s.gyroConfirmed && s.baseline.confirmed);
+    Wire.respondingAddress = 0x68;
+  } else if (n == 2130) {
+    assert(s.connected && s.inclination.valid() && s.measurementsReady());
+    assert(s.baseline.saved.angles.roll == 5 && s.baseline.saved.samples == 1234);
+    assert(sampler.requestMaintenance(MaintenanceCommand::Reset));
+  } else if (n == 2140) {
+    assert(s.reset == ResetState::Cleared && !s.baseline.confirmed);
     assert(sampler.requestMaintenance(MaintenanceCommand::Calibrate));
-  }
-  if (n == 2148) Wire.registers[0x48] = 200;
-  if (n == 2150) {
+  } else if (n == 4150) {
     assert(s.canStartBaseline() && s.gyroConfirmed && s.baseline.target == 1500);
-    assert(s.baseline.state == BaselineState::Idle && !s.baseline.collected && !s.measurementsReady());
-    assert(sampler.requestMaintenance(MaintenanceCommand::Baseline));
-  }
-  if (n == 2175) {
-    assert(s.baseline.state == BaselineState::WaitingStability && !s.baseline.collected);
-    assert(!sampler.requestMaintenance(MaintenanceCommand::Reset));
-    Wire.registers[0x48] = 0;
-  }
-  if (n == 2235) {
-    assert(s.baseline.active() && s.baseline.collected > 0 && !s.measurementsReady());
-    assert(!sampler.requestMaintenance(MaintenanceCommand::Calibrate));
-    Wire.registers[0x48] = 200;
-  }
-  if (n == 2237) {
-    Wire.registers[0x48] = 0;
-    assert(s.baseline.state == BaselineState::Motion && !s.baseline.collected);
-    assert(!s.gyroConfirmed && s.canCalibrate && !s.measurementsReady());
-    assert(!sampler.requestMaintenance(MaintenanceCommand::Baseline));
-    assert(sampler.requestMaintenance(MaintenanceCommand::Calibrate));
-  }
-  if (n == 4350) {
-    assert(s.gyroConfirmed && !s.measurementsReady());
-    assert(sampler.requestMaintenance(MaintenanceCommand::Baseline));
-    allowStorage = false;
-  }
-  if (n == 5920) assert(s.baseline.state == BaselineState::Saving && !s.measurementsReady());
-  if (n == 6170) {
-    assert(s.baseline.state == BaselineState::StorageError && !s.baseline.collected);
-    assert(!s.gyroConfirmed && s.canCalibrate && !s.measurementsReady());
-    allowStorage = true;
-    assert(sampler.requestMaintenance(MaintenanceCommand::Calibrate));
-  }
-  if (n == 8260) {
-    assert(sampler.requestMaintenance(MaintenanceCommand::Baseline));
-    allowStorage = false;
-  }
-  if (n == 9820) {
-    assert(s.baseline.state == BaselineState::Saving && !s.measurementsReady());
-    assert(sampler.requestMaintenance(MaintenanceCommand::Cancel));
-  }
-  if (n == 9822) {
-    assert(s.baseline.state == BaselineState::Cancelled && !s.baseline.collected);
-    assert(!s.gyroConfirmed && s.canCalibrate && !s.measurementsReady());
-    allowStorage = true;
-    assert(sampler.requestMaintenance(MaintenanceCommand::Calibrate));
-  }
-  if (n == 11910) {
     beforeRoll = s.inclination.absolute.roll;
     beforeTilt = s.inclination.absolute.tilt;
     assert(sampler.requestMaintenance(MaintenanceCommand::Baseline));
-  }
-  if (s.baseline.state == BaselineState::Saving && n > 11910 && !savingSeen) {
-    savingSeen = true;
-    assert(!s.measurementsReady() && s.baseline.collected == 1500);
-  }
-  if (s.measurementsReady() && !completed) {
-    completed = true;
-    assert(savingSeen && s.baseline.saved.samples == 1500 && s.canReset);
+    allowStorage = false;
+  } else if (n == 5740) {
+    assert(s.baseline.state == BaselineState::Saving && !s.canCancel());
+    assert(!sampler.requestMaintenance(MaintenanceCommand::Cancel));
+  } else if (n == 6020) {
+    assert(s.baseline.state == BaselineState::StorageError && s.gyroConfirmed && s.canStartBaseline());
+    assert(sampler.requestMaintenance(MaintenanceCommand::Baseline));
+    allowStorage = true;
+  } else if (n == 7580) {
+    assert(s.measurementsReady() && s.baseline.saved.samples == 1500);
     assert(fabsf(beforeRoll - s.inclination.absolute.roll) < .0001f);
     assert(fabsf(beforeTilt - s.inclination.absolute.tilt) < .0001f);
     assert(s.baseline.saved.angles.roll > 4 && s.baseline.saved.angles.roll < 6);
+    assert(fabsf(s.imuTemperatureC - 36.53f) < .01f);
+    assert(s.baseline.saved.temperatureC == s.imuTemperatureC);
     assert(!sampler.requestMaintenance(MaintenanceCommand::Baseline));
-    mock::failWrite = true;
     assert(sampler.requestMaintenance(MaintenanceCommand::Reset));
-  }
-  if (s.reset == ResetState::Error) {
-    assert(!s.measurementsReady() && s.canReset);
-    mock::failWrite = false;
-    assert(sampler.requestMaintenance(MaintenanceCommand::Reset));
-  }
-  if (completed && s.reset == ResetState::Cleared) {
-    assert(!s.measurementsReady() && !s.baseline.saved.samples && !s.gyroConfirmed && s.canCalibrate);
+  } else if (n == 7590) {
+    assert(s.reset == ResetState::Cleared && !s.baseline.confirmed && !s.gyroConfirmed);
     throw mock::EndSimulation{};
   }
-  assert(n < 13600);
+  assert(n < 7600);
   mock::nvsAllowed = true;
   if (allowStorage) sampler.serviceStorage();
   mock::nvsAllowed = false;
@@ -326,6 +306,7 @@ int main() {
   testCaptureAndStore();
   testStabilityWait();
   testRejection();
+  testSlowDriftAndInvalidTemperature();
   testSampler();
   std::puts("Baseline readiness, wrap, motion, freshness, NVS, abort/retry, storage deadline, reset and live angles passed");
 }

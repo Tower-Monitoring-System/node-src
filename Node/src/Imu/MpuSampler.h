@@ -28,14 +28,20 @@ struct Snapshot {
   uint32_t controlRevision = 0;
   ResetState reset = ResetState::Idle;
   bool gyroSaveFailed = false, canReset = false;
+  float imuTemperatureC = NAN, gyroBiasTemperatureC = NAN;
+  bool calibrationPendingSave = false;
 
   bool canStartBaseline() const {
     return connected && gyroConfirmed && !calibrating && !baseline.active() &&
-           baseline.state != BaselineState::Complete && command != CommandState::Saving &&
+           !baseline.confirmed && command != CommandState::Saving &&
            reset != ResetState::Clearing;
   }
+  bool canCancel() const {
+    return (calibrating && !calibrationPendingSave) ||
+           (baseline.active() && baseline.state != BaselineState::Saving);
+  }
   bool measurementsReady() const {
-    return gyroConfirmed && !calibrating && baseline.confirmed && baseline.state == BaselineState::Complete;
+    return connected && gyroConfirmed && !calibrating && baseline.confirmed && reset != ResetState::Clearing;
   }
 };
 
