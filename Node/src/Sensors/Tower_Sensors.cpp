@@ -15,8 +15,7 @@ int formatMountVector(char* line, size_t capacity, unsigned long sequence, const
                   mounted.x, mounted.y, mounted.z);
 }
 const char* commandStatus(nodeimu::CommandState state) {
-  static constexpr const char* labels[] = {"idle", "rejected", "capturing", "saving",
-                                           "saved", "storage error", "unchanged"};
+  static constexpr const char* labels[] = {"idle", "saving", "saved", "storage error", "unchanged"};
   return labels[static_cast<unsigned>(state)];
 }
 } // namespace
@@ -140,27 +139,11 @@ void TowerSensors::updateMpu() {
     Serial.printf("[IMU] %s\n", commandStatus(sample.command));
   }
   const auto& tilt = sample.inclination;
-  _data.orientationValid = _data.structuralTiltValid = _mpuReady && tilt.valid;
-  _data.relativeTiltValid = _data.structuralTiltValid && isfinite(tilt.relative.tilt);
+  _data.orientationValid = _mpuReady && tilt.valid;
 
   _data.angleXDegrees = _data.orientationValid ? tilt.absolute.roll : NAN;
   _data.angleYDegrees = _data.orientationValid ? nodeimu::legacyPitch(tilt) : NAN;
   _data.angleZDegrees = _data.orientationValid ? tilt.yawDegrees : NAN;
-  _data.structuralRollDegrees = _data.structuralTiltValid ? tilt.absolute.roll : NAN;
-  _data.structuralPitchDegrees = _data.structuralTiltValid ? tilt.absolute.pitch : NAN;
-  _data.structuralTiltDegrees = _data.structuralTiltValid ? tilt.absolute.tilt : NAN;
-  _data.relativeRollDegrees = _data.relativeTiltValid ? tilt.relative.roll : NAN;
-  _data.relativePitchDegrees = _data.relativeTiltValid ? tilt.relative.pitch : NAN;
-  _data.relativeTiltDegrees = _data.relativeTiltValid ? tilt.relative.tilt : NAN;
-  _data.accelerationXG = _mpuReady ? tilt.linearAcceleration.x : NAN;
-  _data.accelerationYG = _mpuReady ? tilt.linearAcceleration.y : NAN;
-  _data.accelerationZG = _mpuReady ? tilt.linearAcceleration.z : NAN;
-  _data.vibrationG = _mpuReady ? tilt.vibrationG : NAN;
-  _data.vibrating = _mpuReady && tilt.vibrating;
-  if (fresh && tilt.alarm != _data.tiltAlarmActive) {
-    _data.tiltAlarmActive = tilt.alarm;
-    Serial.println(tilt.alarm ? "[TILT] ALARM CONFIRMED" : "[TILT] Alarm cleared");
-  }
 }
 
 void TowerSensors::serviceImuConsole() {
@@ -189,14 +172,12 @@ void TowerSensors::handleImuCommand() {
       return;
     }
     Serial.printf("[IMU] device=%s accel=%s gyro=%s gyroState=%u sample=%u stage=%u state=%u "
-                  "baseline=%s capture=%u/%u operation=%s skipped=%lu\n",
+                  "operation=%s skipped=%lu\n",
                   sample.connected ? "connected" : "offline",
                   sample.accelConfirmed ? "confirmed" : "uncalibrated",
                   sample.gyroConfirmed ? "confirmed" : "unconfirmed",
                   unsigned(sample.calibration), unsigned(sample.sampleStatus), unsigned(nodeimu::kProductionStage),
-                  unsigned(sample.inclination.state), sample.inclination.baselineValid ? "commissioned" : "missing",
-                  unsigned(sample.capture.accepted), unsigned(config::kBaselineCaptureSamples),
-                  commandStatus(sample.command),
+                  unsigned(sample.inclination.state), commandStatus(sample.command),
                   static_cast<unsigned long>(sample.skippedSlots));
   } else if (strcmp(_imuCommand, "IMU MOUNT ON") == 0) {
     _mountTrace = true;
@@ -205,8 +186,6 @@ void TowerSensors::handleImuCommand() {
     _mountRequestedAt = millis();
   } else if (strcmp(_imuCommand, "IMU MOUNT OFF") == 0) {
     _mountTrace = false;
-  } else if (strcmp(_imuCommand, "IMU BASELINE") == 0) {
-    Serial.println(_mpu.requestBaseline() ? "[IMU] Baseline request queued" : "[IMU] Baseline unavailable or busy");
   } else if (strncmp(_imuCommand, "IMU ACC ", 8) == 0) {
     imu::AccelCalibration a;
     char extra;
@@ -247,10 +226,10 @@ void TowerSensors::serviceMountTrace(uint32_t now) {
   int length = 0;
   switch (_mountLine) {
     case 0:
-      length = snprintf(line, sizeof(line), "[MOUNT %lu] us=%lld map=%+d/%+d/%+d st=%u ac=%u gc=%u base=%u\n",
+      length = snprintf(line, sizeof(line), "[MOUNT %lu] us=%lld map=%+d/%+d/%+d st=%u ac=%u gc=%u\n",
                         seq, static_cast<long long>(sample.timeUs), int(kMounting.x), int(kMounting.y),
                         int(kMounting.z), unsigned(sample.status), unsigned(cal.accelConfirmed),
-                        unsigned(cal.gyroConfirmed), unsigned(reading.baselineValid));
+                        unsigned(cal.gyroConfirmed));
       break;
     case 1: {
       const auto sensor = accelValid ? cal.accel.apply(sample.accelerationG) : missing;
@@ -266,9 +245,8 @@ void TowerSensors::serviceMountTrace(uint32_t now) {
       break;
     }
     default:
-      length = snprintf(line, sizeof(line), "[MOUNT %lu] deg abs=%.4f/%.4f/%.4f rel=%.4f/%.4f/%.4f\n",
-                        seq, reading.absolute.roll, reading.absolute.pitch, reading.absolute.tilt,
-                        reading.relative.roll, reading.relative.pitch, reading.relative.tilt);
+      length = snprintf(line, sizeof(line), "[MOUNT %lu] deg abs=%.4f/%.4f/%.4f\n",
+                        seq, reading.absolute.roll, reading.absolute.pitch, reading.absolute.tilt);
       break;
   }
   if (length > 0 && static_cast<size_t>(length) < sizeof(line)) {

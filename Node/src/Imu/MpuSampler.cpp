@@ -1,21 +1,24 @@
 #include "MpuSampler.h"
 #include <esp_timer.h>
 #include <type_traits>
-#include "BaselineStore.h"
 #include "SensorCalibration/CalibrationStore.h"
 
 namespace nodeimu {
+namespace {
+bool sameAccelerometer(const imu::AccelCalibration& a, const imu::AccelCalibration& b) {
+  return a.offsetG.x == b.offsetG.x && a.offsetG.y == b.offsetG.y && a.offsetG.z == b.offsetG.z &&
+         a.scale.x == b.scale.x && a.scale.y == b.scale.y && a.scale.z == b.scale.z;
+}
+} // namespace
+
 static_assert(std::is_trivially_copyable<Snapshot>::value &&
               std::is_trivially_copyable<MountReading>::value, "FreeRTOS copies snapshot bytes");
 
 bool MpuSampler::begin(int8_t sda, int8_t scl) {
-  if (driver_ || !snapshot_.begin() || !commands_.begin() || !jobs_.begin() || !results_.begin() ||
-      !mountReading_.begin()) return false;
+  if (driver_ || !snapshot_.begin() || !accelerometerCommands_.begin() || !calibrationWrites_.begin() ||
+      !calibrationResults_.begin() || !mountReading_.begin()) return false;
   imu::CalibrationData restored;
-  if (imu::readCalibration(restored) && calibration_.load(restored)) {
-    imu::Baseline baseline;
-    if (readBaseline(calibration_.data(), baseline)) inclination_.setCommissionedBaseline(baseline);
-  }
+  if (imu::readCalibration(restored)) calibration_.load(restored);
   driver_.emplace(wire_, imu::BusConfig{sda, scl, config::kI2cHz, config::kI2cTimeoutMs,
                                       address_, config::kDlpf, config::kReconnectUs});
   busReady_ = driver_->begin();
@@ -38,92 +41,54 @@ bool MpuSampler::takeMountReading(MountReading& result) {
   return mountReading_.take(result) && esp_timer_get_time() - result.sample.timeUs <= kSnapshotMaxAgeUs;
 }
 
-bool MpuSampler::requestBaseline() {
-  Snapshot current;
-  return snapshot(current) && current.connected && current.accelConfirmed && current.gyroConfirmed &&
-         !current.capture.active() && current.command != CommandState::Saving &&
-         commands_.send({Work::Baseline, {}});
-}
-
 bool MpuSampler::requestAccelerometer(imu::AccelCalibration coefficients) {
   Snapshot current;
-  if (snapshot_.peek(current) && (current.capture.active() || current.command == CommandState::Saving))
-    return false;
-  return coefficients.valid() && commands_.send({Work::Accelerometer, coefficients});
+  if (snapshot_.peek(current) && current.command == CommandState::Saving) return false;
+  return coefficients.valid() && accelerometerCommands_.send(coefficients);
 }
 
 void MpuSampler::serviceStorage() {
-  StorageJob job;
-  if (!jobs_.take(job)) return;
-  StorageResult result{};
-  switch (job.action) {
-    case Work::Gyro:
-      result.saved = imu::writeCalibration(job.cal);
-      break;
-    case Work::Baseline:
-      result.saved = writeBaseline(job.cal, job.baseline);
-      break;
-    case Work::Accelerometer:
-      // If power is lost between the two NVS keys, the earlier baseline must not be revived.
-      result.revisionChanged = advanceCalibrationRevision();
-      result.saved = result.revisionChanged && imu::writeCalibration(job.cal);
-      break;
-    case Work::None:
-      break;
-  }
-  results_.publish(result);
+  imu::CalibrationData coefficients;
+  if (calibrationWrites_.take(coefficients)) calibrationResults_.publish(imu::writeCalibration(coefficients));
 }
 
 void MpuSampler::applyStorageResult(int64_t now) {
-  StorageResult result{};
-  if (!results_.take(result)) return;
-  if (pending_.action == Work::Baseline && result.saved)
-    inclination_.setCommissionedBaseline(pending_.baseline);
-  if (pending_.action == Work::Accelerometer) {
-    if (result.revisionChanged) inclination_.setCommissionedBaseline({});
-    if (result.saved) {
-      calibration_.load(pending_.cal);
-      calibration_.start(now);
-      inclination_.interrupt();
-      gyroDirty_ = false;
-    }
+  bool saved = false;
+  if (!calibrationResults_.take(saved)) return;
+  if (pending_ == Work::Accelerometer && saved) {
+    // A failed write leaves the running coefficients and the filter state intact.
+    calibration_.load(pendingCalibration_);
+    calibration_.start(now);
+    inclination_.interrupt();
+    gyroDirty_ = false;
   }
-  if (pending_.action != Work::Gyro || !result.saved)
-    state_ = result.saved ? CommandState::Saved : CommandState::StorageError;
-  pending_.action = Work::None;
+  if (pending_ == Work::Accelerometer || !saved)
+    state_ = saved ? CommandState::Saved : CommandState::StorageError;
+  pending_ = Work::None;
 }
 
-void MpuSampler::processCommands(int64_t now) {
-  if (pending_.action != Work::None) return;
-  if (inclination_.takeCompletedBaseline(pending_.baseline)) {
-    pending_.action = Work::Baseline;
-    pending_.cal = calibration_.data();
-    state_ = CommandState::Saving;
-  } else {
-    Command command{};
-    if (commands_.take(command)) {
-      const auto& cal = calibration_.data();
-      if (inclination_.baselineProgress().active()) return;
-      if (command.action == Work::Baseline) {
-        const bool accepted = connected_ && cal.accelConfirmed && cal.gyroConfirmed && inclination_.startBaseline(now);
-        state_ = accepted ? CommandState::Capturing : CommandState::Rejected;
-      } else if (cal.accelConfirmed && sameAccelerometer(cal.accel, command.accel)) {
-        state_ = CommandState::Unchanged;
-      } else {
-        pending_.action = Work::Accelerometer;
-        pending_.cal = calibration_.forStorage();
-        pending_.cal.accel = command.accel;
-        pending_.cal.accelConfirmed = true;
-        state_ = CommandState::Saving;
-      }
-    }
-    if (pending_.action == Work::None && gyroDirty_) {
-      pending_.action = Work::Gyro;
-      pending_.cal = calibration_.forStorage();
-      gyroDirty_ = false;
+void MpuSampler::queueCalibrationWrite() {
+  if (pending_ != Work::None) return;
+  imu::AccelCalibration requested;
+  if (accelerometerCommands_.take(requested)) {
+    const auto& cal = calibration_.data();
+    if (cal.accelConfirmed && sameAccelerometer(cal.accel, requested)) {
+      state_ = CommandState::Unchanged;
+    } else {
+      pending_ = Work::Accelerometer;
+      pendingCalibration_ = calibration_.forStorage();
+      pendingCalibration_.accel = requested;
+      pendingCalibration_.accelConfirmed = true;
+      state_ = CommandState::Saving;
+      calibrationWrites_.publish(pendingCalibration_);
+      return;
     }
   }
-  if (pending_.action != Work::None) jobs_.publish(pending_);
+  if (gyroDirty_) {
+    pending_ = Work::Gyro;
+    gyroDirty_ = false;
+    calibrationWrites_.publish(calibration_.forStorage());
+  }
 }
 
 void MpuSampler::taskEntry(void* context) { static_cast<MpuSampler*>(context)->run(); }
@@ -154,7 +119,6 @@ void MpuSampler::run() {
     const auto sample = driver_->read(now, sequence);
     const bool connected = driver_->connected();
     if (connected_ && !connected) {
-      if (inclination_.baselineProgress().active()) state_ = CommandState::Rejected;
       inclination_.interrupt();
       const auto retained = calibration_.forStorage();
       calibration_.load(retained);
@@ -167,16 +131,12 @@ void MpuSampler::run() {
     const auto measured = inclination_.update(sample, cal);
     if (mountRequested) {
       // Copy the matching raw sample and calibration. Frame conversion and UART stay in the loop.
-      mountReading_.publish({sample, cal, measured.absolute, measured.relative, measured.baselineValid});
+      mountReading_.publish({sample, cal, measured.absolute});
     }
-    const auto progress = inclination_.baselineProgress();
-    if (state_ == CommandState::Capturing && progress.state == imu::BaselineState::Timeout)
-      state_ = CommandState::Rejected;
-    processCommands(now);
+    queueCalibrationWrite();
 
     const Snapshot result{measured, now, skippedSlots, sample.status, calibration_.state(),
-                          inclination_.baselineProgress(), state_, connected, cal.accelConfirmed,
-                          cal.gyroConfirmed};
+                          state_, connected, cal.accelConfirmed, cal.gyroConfirmed};
     snapshot_.publish(result);
   }
 }

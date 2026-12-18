@@ -96,54 +96,20 @@ struct TowerSensorData {
   float angleYDegrees;
   float angleZDegrees;
 
-  // Structural axes use the mounting frame and the final filtered gravity.
-  float structuralRollDegrees;
-  float structuralPitchDegrees;
-  float structuralTiltDegrees;
-  float relativeRollDegrees;
-  float relativePitchDegrees;
-  float relativeTiltDegrees;
-
-  // Gia toc tuyen tinh da loai gravity, don vi g. Du lieu nay duoc dung de
-  // phat hien rung va san sang cho telemetry LoRa sau nay.
-  float accelerationXG;
-  float accelerationYG;
-  float accelerationZG;
-
   float temperatureCelsius;
   float batteryVoltage;
-  float vibrationG;
   bool orientationValid;
   bool temperatureValid;
   bool batteryValid;
-  bool vibrating;
-  bool structuralTiltValid;
-  bool relativeTiltValid;
-  bool tiltAlarmActive;
-
   TowerSensorData()
       : angleXDegrees(NAN),
         angleYDegrees(NAN),
         angleZDegrees(NAN),
-        structuralRollDegrees(NAN),
-        structuralPitchDegrees(NAN),
-        structuralTiltDegrees(NAN),
-        relativeRollDegrees(NAN),
-        relativePitchDegrees(NAN),
-        relativeTiltDegrees(NAN),
-        accelerationXG(NAN),
-        accelerationYG(NAN),
-        accelerationZG(NAN),
         temperatureCelsius(NAN),
         batteryVoltage(NAN),
-        vibrationG(0.0F),
         orientationValid(false),
         temperatureValid(false),
-        batteryValid(false),
-        vibrating(false),
-        structuralTiltValid(false),
-        relativeTiltValid(false),
-        tiltAlarmActive(false) {}
+        batteryValid(false) {}
 };
 
 // The MPU task publishes snapshots. ADC and battery work stay on the Node loop.

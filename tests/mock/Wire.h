@@ -4,6 +4,7 @@
 
 class TwoWire {
  public:
+  explicit TwoWire(uint8_t = 0) {}
   bool available = true;
   uint8_t respondingAddress = 0x69;
   int sda = -1, scl = -1;

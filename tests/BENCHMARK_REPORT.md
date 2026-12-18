@@ -1,34 +1,51 @@
-# Node reference-pipeline integration
+# Node absolute-orientation regression report
 
-**SIMULATED â€” NOT EXPERIMENTAL TOPCON GM-55 DATA**
+**SIMULATED — NOT EXPERIMENTAL TOPCON GM-55 DATA**
 
-The old Node cascade placed Kalman before Complementary, so it did not reproduce either reference fusion output. It used an automatically captured RAM-only baseline and compile-time accelerometer coefficients. Node now publishes a compile-time stage from the reference InclinationPipeline. It keeps its vibration detector, v1 gyro-relative yaw, 50 Hz task and alarm policy around that pipeline. Calibration uses the reference NVS record. The production stage is provisionally **Kalman Standalone** for static measurements. The repository and adjoining datasets identify the available comparison as synthetic, and the telemetry workbook does not provide paired TOPCON raw records with filter identity.
+The ESP32 WROOM acquires direct MPU6050 register samples every 20 ms on GPIO18/19 at 400 kHz. The hardware DLPF, six-face accelerometer and stationary gyro calibration, signed mounting `(1, -2, -3)`, filter implementations and Kalman Standalone parameters match the pre-refactor build. The Node publishes current filtered orientation. LoRa v1 uses roll for X, legacy pitch for Y and gyro-relative yaw for Z. The structural baseline and inclination alarms belong to Google Apps Script.
 
-## Reproducible comparison
+## Compare against the reference and the previous Node
 
-```sh
-python tests/benchmark_node.py --reference-repo ../read-value-mpu6050-sensor
-```
+Use a C++17 compiler and the adjacent reference checkout at revision `32a1d6a`. The optional comparison source is a checkout or archive of `node-src` at `cf87ef3`.
 
-Two independently compiled executables receive the same seeded samples, timestamps, six-face and stationary gyro calibration, mounting, filter parameters and baseline conditions. Seed 302055 produced **73,095 compared frames** and **3,470,202 finite angle values** across the seven reference stages and the production output. Finite and unavailable fields matched, with a **0.000000Â° maximum difference** against a **0.000001Â° tolerance**. The comparison covers positive, negative and biaxial static postures, motion, vibration, heating, missing reads, injected IÂ²C errors, inversion and Euler poles. The 65-pair protocol includes 13 postures and five repetitions. Ancillary stress sessions use continuous samples or separate posture sets.
+~~~sh
+python tests/benchmark_node.py --reference-repo ../read-value-mpu6050-sensor --before-repo /path/to/node-src-before
+~~~
 
-### Static noise, selected stage, 65 pairs per axis
+The executables receive the same timestamped, seeded samples and independently derive accelerometer coefficients and gyro bias. The generator's warm-up and scored measurements are unchanged. All comparisons use absolute orientation. The sweep covers signed and biaxial postures, motion, vibration, temperature, missing reads, injected I²C errors and Euler poles.
 
-| Mode and axis | MAE (Â°) | RMSE (Â°) | Maximum absolute error (Â°) | Bias (Â°) |
-|---|---:|---:|---:|---:|
-| Absolute X | 0.036059 | 0.036385 | 0.050507 | +0.036059 |
-| Absolute Y | 0.004357 | 0.005454 | 0.017590 | +0.000906 |
-| Absolute spatial Z | 0.023846 | 0.027919 | 0.045869 | +0.004911 |
-| Relative X | 0.004374 | 0.005154 | 0.011680 | âˆ’0.000465 |
-| Relative Y | 0.004779 | 0.006058 | 0.013069 | +0.001320 |
-| Relative spatial Z | 0.004739 | 0.005546 | 0.013488 | +0.002015 |
+| Compared with Node | Frames | Finite values | Maximum difference |
+|---|---:|---:|---:|
+| Reference, selected roll, pitch and spatial tilt | 85,895 | 255,900 | 0° |
+| Previous Node, absolute angles plus legacy pitch and yaw | 85,895 | 426,254 | 0° |
 
-Relative passes the three research thresholds on each axis. Absolute fails on X and spatial Z. Both modes pass the ideal static test. There are 6,474 valid of 6,500 scheduled static samples per axis (99.6% coverage) and every representative pair has enough coverage. The fault-injection session keeps 1,123/1,300 samples for each axis. Relative Z under vibration has **0.13194Â° RMSE**. During heating it has **0.08658Â° RMSE** and 5,978/6,000 valid samples. The clean 0.5Â° roll ramp settles within Â±2% in **0.54 s**. The noisy ramp with added linear acceleration does not establish sustained Â±2% settling in its five-second window.
+Unavailable values matched as well. The tolerance was 0.000001°. Each comparison includes 12,800 stationary warm-up frames. Spatial tilt is a diagnostic value.
 
-## Resources and scope
+## Accuracy against the synthetic fixture
 
-- ESP32 Dev Module on Arduino ESP32 Core 3.3.11, compiled with all warnings enabled. **392,676 bytes flash (29%)**, **33,364 bytes static RAM (10%)**. The previous Node build used 354,352 and 31,380 bytes. The increases are 38,324 and 1,984 bytes.
-- Host GCC C++17 `-O2` measured a weighted mean of approximately **0.85 Âµs/update** for Node and **0.73 Âµs/update** for the raw reference pipeline. The Node adapter is 1,544 bytes under the host ABI. These timings cover computation in the benchmark and exclude bus, NVS, FreeRTOS, OLED and LoRa delays.
-- The checks exercise calibration CRC and deduplication, revision invalidation, failed write handling, reboot restore and IÂ²C reconnect, skipped deadlines, yaw at singularities and LoRa v1 packet parsing. The companion repository DSP, sensor runtime, dashboard and synthetic benchmark tests also pass.
-- Changes are concentrated in `Node/src/Imu` (pipeline, CalibrationStore, baseline storage, sampler and publishing adapter), `Node/src/Sensors/Tower_Sensors.*` (console and snapshot service), `tests` and the README. The earlier independent cascade disappears from the Node adapter. ADC algorithms, transport code and OLED layout use their existing source.
-- Required field verification includes IÂ²C timing, jitter and worst-case latency under simultaneous radio, display, ADC and NVS activity, per-device calibration, yaw drift and time-aligned TOPCON measurements. The provisional static selection and research thresholds need that evidence before assigning an experimental validation label.
+Selected-stage absolute orientation, 65 static posture pairs per axis.
+
+| Axis | MAE (°) | RMSE (°) | Maximum absolute error (°) |
+|---|---:|---:|---:|
+| Roll | 0.03305 | 0.03341 | 0.04345 |
+| Pitch | 0.00442 | 0.00557 | 0.01815 |
+| Spatial tilt | 0.02163 | 0.02519 | 0.04240 |
+
+Pitch meets the 0.010° MAE, 0.015° RMSE and 0.030° maximum-error targets. Roll and spatial tilt exceed them. All three axes pass the ideal static case. Spatial tilt under vibration has 0.09842° MAE, 0.11429° RMSE and 0.22698° maximum error. The clean roll step settles within ±2% in 0.54 s. The noisy ramp does not establish sustained ±2% settling in its five-second window.
+
+## Firmware build and regression coverage
+
+ESP32 Dev Module with Arduino ESP32 Core 3.3.11 and all warnings enabled.
+
+| Resource | Before (`cf87ef3`) | After | Saved |
+|---|---:|---:|---:|
+| Flash | 394,648 B | 387,800 B | 6,848 B |
+| Static RAM | 33,756 B | 32,780 B | 976 B |
+
+The host tests cover the 24 right-handed mappings, direct acquisition and DLPF, signed and biaxial angles, yaw singularities, LoRa v1 parsing and flags, 50 Hz deadline and freshness handling, I²C recovery, calibration persistence and failed-write rollback. The real sketch runs against mocked hardware to exercise OLED button and sleep behavior, LM35, battery and overtemperature relay protection.
+
+The build was tested on the computer. Hardware verification still includes worst-case timing with simultaneous LoRa/OLED/ADC/NVS activity, per-sensor calibration, overtemperature cut-in and recovery, yaw drift, and paired TOPCON reference measurements.
+
+A separate mock run reproduced a pre-existing LM35 behavior in the earlier build. After a prolonged ADC fault, temperature stayed invalid and the relay stayed energized through 2.6 seconds of valid ADC readings. The LM35 processing and relay code are unchanged in this refactor.
+
+The test runner also passed on the host with extensionless executable names. Fixture sources use a separate directory from the executables.

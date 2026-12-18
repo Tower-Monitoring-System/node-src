@@ -9,7 +9,7 @@
 #include "TowerInclination.h"
 
 namespace nodeimu {
-enum class CommandState : uint8_t { Idle, Rejected, Capturing, Saving, Saved, StorageError, Unchanged };
+enum class CommandState : uint8_t { Idle, Saving, Saved, StorageError, Unchanged };
 
 struct Snapshot {
   Inclination inclination;
@@ -17,7 +17,6 @@ struct Snapshot {
   uint32_t skippedSlots = 0;
   imu::SampleStatus sampleStatus = imu::SampleStatus::Offline;
   imu::CalibrationState calibration = imu::CalibrationState::Idle;
-  imu::BaselineProgress capture;
   CommandState command = CommandState::Idle;
   bool connected = false, accelConfirmed = false, gyroConfirmed = false;
 };
@@ -25,8 +24,7 @@ struct Snapshot {
 struct MountReading {
   imu::Sample sample;
   imu::CalibrationData calibration;
-  imu::Angles absolute, relative;
-  bool baselineValid = false;
+  imu::Angles absolute;
 };
 
 class MpuSampler {
@@ -34,17 +32,13 @@ class MpuSampler {
   MpuSampler(TwoWire& wire, uint8_t address) : wire_(wire), address_(address) {}
   bool begin(int8_t sda, int8_t scl);
   bool snapshot(Snapshot& result) const;
-  bool requestBaseline();
   bool requestAccelerometer(imu::AccelCalibration coefficients);
   void serviceStorage();
   int64_t requestMountReading();
   bool takeMountReading(MountReading& result);
 
  private:
-  enum class Work : uint8_t { None, Gyro, Baseline, Accelerometer };
-  struct Command { Work action; imu::AccelCalibration accel; };
-  struct StorageJob { Work action = Work::None; imu::CalibrationData cal; imu::Baseline baseline; };
-  struct StorageResult { bool saved, revisionChanged; };
+  enum class Work : uint8_t { None, Gyro, Accelerometer };
 
   template <typename T>
   struct Mailbox {
@@ -65,21 +59,22 @@ class MpuSampler {
   std::optional<imu::MPU6050Driver> driver_;
   imu::SensorCalibration calibration_;
   TowerInclination inclination_;
-  StorageJob pending_;
+  Work pending_ = Work::None;
+  imu::CalibrationData pendingCalibration_;
   CommandState state_ = CommandState::Idle;
   bool busReady_ = false, connected_ = false, gyroDirty_ = false;
   Mailbox<Snapshot> snapshot_;
   Mailbox<MountReading> mountReading_;
   std::atomic<bool> mountRequested_{false};
-  Mailbox<Command> commands_;
-  Mailbox<StorageJob> jobs_;
-  Mailbox<StorageResult> results_;
+  Mailbox<imu::AccelCalibration> accelerometerCommands_;
+  Mailbox<imu::CalibrationData> calibrationWrites_;
+  Mailbox<bool> calibrationResults_;
   StaticTask_t taskControl_;
   StackType_t stack_[kStackBytes / sizeof(StackType_t)];
 
   static void taskEntry(void* context);
   void run();
   void applyStorageResult(int64_t now);
-  void processCommands(int64_t now);
+  void queueCalibrationWrite();
 };
 } // namespace nodeimu

@@ -1,0 +1,125 @@
+#include "../Node/src/Sensors/Tower_Sensors.h"
+#include <cassert>
+#include <cstdio>
+
+namespace test {
+struct DisplayReading {
+  float x = NAN, y = NAN, z = NAN;
+  float temperature = NAN, battery = NAN;
+  bool awake = false;
+  unsigned frames = 0;
+} display;
+}
+
+// Run the real sketch and sensor code with the OLED and radio devices replaced at their interfaces.
+#define LORA_CONNECT_EFFECT_H
+enum class LoraNodeState : uint8_t { SLEEP, READY, SENDING, SUCCESS, FAILED, RETRY, DISCONNECTED };
+class Lora_Connect_Effect {
+ public:
+  bool begin(uint8_t address) { return address == 0x3c; }
+  void setTowerId(const char*) {}
+  void setAngles(float x, float y, float z) {
+    test::display.x = x;
+    test::display.y = y;
+    test::display.z = z;
+  }
+  void setTemperature(float c) { test::display.temperature = c; }
+  void setBatteryVoltage(float v) { test::display.battery = v; }
+  void setLoraState(LoraNodeState) {}
+  void wake() { test::display.awake = true; }
+  void sleep() { test::display.awake = false; }
+  void forceRedraw() {}
+  void update() { ++test::display.frames; }
+};
+
+#define NODE_LORA_MANAGER_H
+enum class NodeLoRaStatus : uint8_t { SLEEP, READY, SENDING, SUCCESS, RETRY, FAILED, DISCONNECTED };
+class NodeLoRaManager {
+ public:
+  NodeLoRaManager(HardwareSerial&, int8_t, int8_t, int8_t, int8_t, int8_t, uint16_t) {}
+  bool begin(uint32_t) { return true; }
+  void update(uint32_t, TowerSensors&) {}
+  NodeLoRaStatus status() const { return NodeLoRaStatus::SLEEP; }
+};
+
+#include "../Node/Node.ino"
+
+namespace {
+TowerSensors::BatteryRequestId batteryRequest = TowerSensors::INVALID_BATTERY_REQUEST_ID;
+
+void setAcceleration(float roll, float pitch) {
+  const auto gravity = imu::tilt::gravityVector({roll, pitch, NAN});
+  const float sensor[] = {gravity.x, -gravity.y, -gravity.z};
+  for (unsigned i = 0; i < 3; ++i) {
+    const auto count = uint16_t(int16_t(lroundf(sensor[i] * 16384)));
+    mpuWire.registers[0x3b + i * 2] = count >> 8;
+    mpuWire.registers[0x3c + i * 2] = count & 0xff;
+  }
+}
+
+void onRelease(unsigned slot) {
+  if (slot == 20) mock::pinLevel[OLED_BUTTON_PIN] = LOW;
+  if (slot == 30) {
+    batteryRequest = towerSensors.requestBatteryMeasurement(millis());
+    assert(batteryRequest != TowerSensors::INVALID_BATTERY_REQUEST_ID);
+    assert(digitalRead(BATTERY_MEASURE_PIN) == HIGH);
+  }
+  if (slot == 60) mock::adcMilliVolts[LM35_PIN] = 520;
+  if (slot == 165) mock::adcMilliVolts[LM35_PIN] = 384;
+  if (slot == 390) mock::adcMilliVolts[LM35_PIN] = 520;
+  if (slot == 510) {
+    mock::adcMilliVolts[LM35_PIN] = 1000; // LM35 fault.
+    mpuWire.available = false;
+  }
+  if (slot == 650) mpuWire.available = true;
+
+  loop();
+  const auto& data = towerSensors.data();
+  if (slot == 20 || slot == 21) assert(!test::display.awake);
+  if (slot == 25) {
+    assert(test::display.awake && test::display.frames > 0);
+    assert(data.orientationValid && fabsf(test::display.x - 5) < .02f);
+    assert(fabsf(test::display.y - 2) < .02f && isnan(test::display.z));
+    assert(data.temperatureValid && fabsf(test::display.temperature - 33.52f) < .02f);
+    assert(digitalRead(OVERHEAT_RELAY_PIN) == LOW);
+  }
+  if (slot == 50) {
+    assert(towerSensors.didBatteryMeasurementSucceed(batteryRequest));
+    assert(digitalRead(BATTERY_MEASURE_PIN) == LOW);
+    assert(data.batteryValid && fabsf(test::display.battery - 12.23f) < .01f);
+  }
+  if (slot == 160) assert(data.temperatureValid && digitalRead(OVERHEAT_RELAY_PIN) == HIGH);
+  if (slot == 380) assert(data.temperatureValid && digitalRead(OVERHEAT_RELAY_PIN) == LOW);
+  if (slot == 500) assert(data.temperatureValid && digitalRead(OVERHEAT_RELAY_PIN) == HIGH);
+  if (slot == 645) {
+    assert(!data.temperatureValid && isnan(test::display.temperature));
+    assert(!data.orientationValid && isnan(test::display.x) && isnan(test::display.y));
+    assert(digitalRead(OVERHEAT_RELAY_PIN) == HIGH);
+  }
+  if (slot == 740) assert(data.orientationValid && fabsf(test::display.x - 5) < .02f);
+  if (slot == 780) {
+    assert(!test::display.awake);
+    throw mock::EndSimulation{};
+  }
+}
+} // namespace
+
+int main() {
+  mock::pinLevel[OLED_BUTTON_PIN] = HIGH;
+  mock::adcMilliVolts[LM35_PIN] = 384;
+  mock::adcMilliVolts[BATTERY_ADC_PIN] = 2506;
+  mpuWire.respondingAddress = 0x68;
+  mpuWire.registers[0x75] = 0x68;
+  mpuWire.registers[0x3a] = 1;
+  setAcceleration(5, -2);
+  setup();
+  assert(mock::samplingTask && mpuWire.sda == 18 && mpuWire.scl == 19);
+  assert(!test::display.awake && digitalRead(OVERHEAT_RELAY_PIN) == LOW);
+  mock::onRelease = onRelease;
+  try {
+    mock::samplingTask(mock::context);
+    assert(false);
+  } catch (const mock::EndSimulation&) {
+    std::puts("Node loop: OLED button and sleep, live angles, LM35, battery and overtemperature relay passed");
+  }
+}

@@ -68,7 +68,7 @@ void checkTrajectory(Mounting mounting, FixtureAxes axes) {
   node.gyroBiasDps = toNode(axes, sensor.gyroBiasDps);
 
   unsigned seq = 0;
-  InclinationFrame mountedFrame, identityFrame;
+  InclinationFrame mountedFrame;
   const auto tick = [&](float roll, float pitch, float rollRate = 0, float pitchRate = 0) {
     const double r = roll * kRad, p = pitch * kRad;
     const Vec3 a{float(-sin(p)), float(sin(r) * cos(p)), float(cos(r) * cos(p))};
@@ -83,20 +83,15 @@ void checkTrajectory(Mounting mounting, FixtureAxes axes) {
     mountedFrame = mounted.update(input, sensor);
     input.accelerationG = accelReading(a, node.accel);
     input.gyroDps = gyroReading(w, node.gyroBiasDps);
-    identityFrame = identity.update(input, node);
+    const auto identityFrame = identity.update(input, node);
     for (unsigned stage = 0; stage < StageCount; ++stage) {
       assert(mountedFrame.states[stage] == identityFrame.states[stage]);
       compare(mountedFrame.stages[stage], identityFrame.stages[stage]);
     }
-    compare(mountedFrame.relative, identityFrame.relative);
   };
 
   for (unsigned n = 0; n < 24; ++n) tick(0, 0);
   near(mountedFrame.stages[Final].tilt, 0);
-  assert(mounted.setBaseline(mountedFrame) && identity.setBaseline(identityFrame));
-  for (unsigned n = 0; n < config::kBaselineCaptureSamples; ++n) tick(0, 0);
-  assert(mounted.baseline().valid == kAllStages);
-  near(mountedFrame.relative.tilt, 0);
 
   constexpr float targets[][2] = {{3, 0}, {-3, 0}, {0, 4}, {0, -4}, {3, -4}};
   float oldRoll = 0, oldPitch = 0;
@@ -113,7 +108,6 @@ void checkTrajectory(Mounting mounting, FixtureAxes axes) {
     near(mountedFrame.stages[Final].roll, target[0], .02f);
     near(mountedFrame.stages[Final].pitch, target[1], .02f);
     near(mountedFrame.stages[Final].tilt, spatial, .02f);
-    near(mountedFrame.relative.tilt, spatial, .02f);
     oldRoll = target[0];
     oldPitch = target[1];
   }

@@ -35,21 +35,27 @@ def main():
     with tempfile.TemporaryDirectory(prefix="node-imu-tests-") as temp:
         directory = Path(temp)
         driver = IMU / "MPU6050Driver/MPU6050Driver.cpp"
-        stores = [IMU / "BaselineStore.cpp", IMU / "SensorCalibration/CalibrationStore.cpp"]
+        store = IMU / "SensorCalibration/CalibrationStore.cpp"
         suites = {
-            "persistence": [TESTS / "test_persistence.cpp", *stores, *pipeline_sources()],
+            "persistence": [TESTS / "test_persistence.cpp", store, IMU / "SensorCalibration/SensorCalibration.cpp",
+                            IMU / "TiltCalculator/TiltCalculator.cpp", IMU / "SignalStatistics/SignalStatistics.cpp"],
             "mounting": [TESTS / "test_mounting.cpp", *pipeline_sources()],
             "driver": [TESTS / "test_driver.cpp", driver],
             "inclination": [TESTS / "test_inclination.cpp", *pipeline_sources(), LORA / "LoRaProtocol.cpp"],
-            "scheduler": [TESTS / "test_sampler.cpp", IMU / "MpuSampler.cpp", driver, *stores, *pipeline_sources()],
+            "scheduler": [TESTS / "test_sampler.cpp", IMU / "MpuSampler.cpp", driver, store, *pipeline_sources()],
+            "node_loop": [TESTS / "test_node_loop.cpp", IMU / "MpuSampler.cpp", driver, store,
+                          IMU.parent / "Sensors/Tower_Sensors.cpp", *pipeline_sources()],
         }
         for name, sources in suites.items():
             binary, env = build(cxx, directory, name, sources)
             subprocess.run([binary], check=True, env=env)
 
+        fixtures = directory / "fixtures"
+        fixtures.mkdir()
+
         # Compile the actual Node adapter for two fixture orientations without touching firmware settings.
-        for name, axes in (("perpendicular", (2, 3, 1)), ("inverted", (1, -2, -3))):
-            imu = directory / name
+        for name, axes in (("perpendicular", (2, 3, 1)), ("upright", (1, 2, 3))):
+            imu = fixtures / name
             shutil.copytree(IMU, imu)
             cfg = imu / "Config.h"
             text = cfg.read_text(encoding="utf-8")

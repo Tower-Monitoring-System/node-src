@@ -10,21 +10,22 @@
 namespace {
 using namespace imu;
 
-void print(Angles angles) { std::printf(",%.9g,%.9g,%.9g", angles.roll, angles.pitch, angles.tilt); }
-
-int run(Stage selected) {
+int run(Stage selected, tilt::Mounting mounting) {
+  if (!mounting.valid()) throw std::runtime_error("Invalid comparison mounting");
 #ifdef REFERENCE_BUILD
-  InclinationPipeline pipeline;
+  FilterSettings settings;
+  settings.mounting = mounting;
+  InclinationPipeline pipeline(settings);
 #else
-  if (selected != nodeimu::kProductionStage) throw std::runtime_error("Wrong configured Node stage");
+  if (selected != nodeimu::kProductionStage || mounting.x != config::kMountingX ||
+      mounting.y != config::kMountingY || mounting.z != config::kMountingZ)
+    throw std::runtime_error("Wrong configured Node stage or mounting");
   nodeimu::TowerInclination pipeline;
 #endif
   SensorCalibration calibration;
   double faceSum[6]{};
   unsigned faceCount[6]{}, lastPhase = 0, samples = 0;
   double totalUs = 0, maxUs = 0;
-  Baseline baseline;
-  bool started = false;
   for (;;) {
     unsigned phase, seq, status;
     long long now;
@@ -64,46 +65,27 @@ int run(Stage selected) {
       const auto start = std::chrono::steady_clock::now();
 #ifdef REFERENCE_BUILD
       const auto ref = pipeline.update(sample, calibration.data(), selected);
+      const auto absolute = ref.usable(selected) ? ref.stages[selected] : Angles{};
 #else
       const auto measured = pipeline.update(sample, calibration.data());
-      const auto& ref = pipeline.referenceFrame();
+      const auto absolute = measured.absolute;
 #endif
       const auto elapsed = std::chrono::duration<double, std::micro>(
           std::chrono::steady_clock::now() - start).count();
-      if (phase == 8) {
-#ifdef REFERENCE_BUILD
-        if (!started && ref.ready && ref.stable) started = pipeline.startBaseline(ref, now, selected);
-        if (pipeline.baselineProgress().state == BaselineState::Complete) baseline = pipeline.baseline();
-#else
-        if (!started) started = pipeline.startBaseline(now);
-        if (pipeline.takeCompletedBaseline(baseline)) pipeline.setCommissionedBaseline(baseline);
+      ++samples;
+      totalUs += elapsed;
+      if (elapsed > maxUs) maxUs = elapsed;
+      std::printf("%u,%.9g,%.9g,%.9g", seq, absolute.roll, absolute.pitch, absolute.tilt);
+#ifndef REFERENCE_BUILD
+      const float pitch = measured.valid ? nodeimu::legacyPitch(measured) : NAN;
+      const float yaw = measured.valid ? measured.yawDegrees : NAN;
+      std::printf(",%.9g,%.9g", pitch, yaw);
 #endif
-      } else {
-        if (baseline.valid != kAllStages) throw std::runtime_error("Baseline did not capture every stage");
-        ++samples;
-        totalUs += elapsed;
-        if (elapsed > maxUs) maxUs = elapsed;
-        std::printf("%u", seq);
-        for (unsigned i = 0; i < StageCount; ++i) {
-          const auto stage = static_cast<Stage>(i);
-          const auto absolute = ref.usable(stage) ? ref.stages[i] : Angles{};
-          const auto relative = ref.usable(stage) ? baseline.relative(stage, absolute, ref.gravity[i]) : Angles{};
-          print(absolute);
-          print(relative);
-        }
-#ifdef REFERENCE_BUILD
-        print(ref.usable(selected) ? ref.stages[selected] : Angles{});
-        print(ref.usable(selected) ? ref.relative : Angles{});
-#else
-        print(measured.absolute);
-        print(measured.relative);
-#endif
-        std::putchar('\n');
-      }
+      std::putchar('\n');
     }
     lastPhase = phase;
   }
-  if (!samples) throw std::runtime_error("No post-baseline samples");
+  if (!samples) throw std::runtime_error("No orientation samples");
   std::fprintf(stderr, "{\"frames\":%u,\"total_us\":%.9g,\"max_us\":%.9g}\n", samples, totalUs, maxUs);
   return 0;
 }
@@ -121,10 +103,11 @@ int main(int argc, char** argv) {
     return 0;
   }
   try {
-    if (argc != 2) throw std::runtime_error("Pass the comparison stage ID");
+    if (argc != 5) throw std::runtime_error("Pass the comparison stage ID and mounting axes");
     const int stage = std::atoi(argv[1]);
     if (stage < 0 || stage >= StageCount) throw std::runtime_error("Invalid comparison stage");
-    return run(static_cast<Stage>(stage));
+    const tilt::Mounting mounting{int8_t(std::atoi(argv[2])), int8_t(std::atoi(argv[3])), int8_t(std::atoi(argv[4]))};
+    return run(static_cast<Stage>(stage), mounting);
   } catch (const std::exception& error) {
     std::fprintf(stderr, "%s\n", error.what());
     return 1;

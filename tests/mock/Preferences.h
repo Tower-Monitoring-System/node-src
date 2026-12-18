@@ -20,7 +20,6 @@ class Preferences {
     readOnly_ = readOnly;
     return true;
   }
-  bool isKey(const char* key) const { return mock::nvs.count(space_ + key); }
   size_t getBytesLength(const char* key) const {
     const auto i = mock::nvs.find(space_ + key);
     return i == mock::nvs.end() ? 0 : i->second.size();
@@ -37,10 +36,6 @@ class Preferences {
     mock::nvs[space_ + key] = {bytes, bytes + size};
     ++mock::nvsWrites;
     return size;
-  }
-  bool remove(const char* key) {
-    assert(mock::nvsAllowed);
-    return !readOnly_ && !mock::failWrite && mock::nvs.erase(space_ + key) != 0;
   }
  private:
   std::string space_;
