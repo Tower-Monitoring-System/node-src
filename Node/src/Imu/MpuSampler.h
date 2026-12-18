@@ -33,7 +33,7 @@ struct Snapshot {
 
   bool canStartBaseline() const {
     return connected && gyroConfirmed && !calibrating && !baseline.active() &&
-           !baseline.confirmed && command != CommandState::Saving &&
+           !baseline.saved.samples && command != CommandState::Saving &&
            reset != ResetState::Clearing;
   }
   bool canCancel() const {

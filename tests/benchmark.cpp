@@ -68,7 +68,7 @@ int run(bool legacy, bool complementary, bool compareFilters) {
       }
     } else if (phase == 7) {
       if (lastPhase != 7) {
-        if (!calibration.setAccelerometer(fitAccelerometer(faceSum, faceCount, legacy)))
+        if (!compareFilters && !calibration.setAccelerometer(fitAccelerometer(faceSum, faceCount, legacy)))
           throw std::runtime_error("Accelerometer calibration rejected");
         calibration.start(now);
       }

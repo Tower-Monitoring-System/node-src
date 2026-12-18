@@ -136,7 +136,7 @@ void MpuSampler::applyStorageResult(int64_t now) {
       break;
     case Work::Gyro:
       gyroSaveFailed_ = !saved;
-      if (!saved) invalidateGyro();
+      if (!saved || !connected_) invalidateGyro();
       break;
     case Work::Reset:
       if (saved) {
@@ -199,7 +199,8 @@ void MpuSampler::updateMaintenance(const imu::Sample& sample, const Inclination&
       gyroSaveFailed_ = false;
       calibration_.start(now);
     } else if (command == MaintenanceCommand::Baseline) {
-      if (!baseline_.view(baselineFrame_).confirmed)
+      // Preserve the saved pose even if the accelerometer frame has changed.
+      if (!baseline_.view(baselineFrame_).saved.samples)
         baseline_.start(now, connected_ && calibration_.data().gyroConfirmed);
     } else if (command == MaintenanceCommand::Reset) {
       calibration_.cancel();
@@ -245,7 +246,9 @@ void MpuSampler::run() {
     const bool connected = driver_->connected();
     if (connected_ && !connected) {
       inclination_.interrupt();
-      if (calibration_.active()) invalidateGyro();
+      // A re-probed device may have reset or been replaced. Resume from acceleration
+      // until the gyro is confirmed again while stationary.
+      invalidateGyro();
     }
     connected_ = connected;
     applyStorageResult(now);

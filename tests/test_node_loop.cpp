@@ -70,7 +70,7 @@ void setAcceleration(float roll, float pitch) {
   }
 }
 
-void acceptPacket(size_t count) {
+void acceptPacket(size_t count, bool expectOrientation = true) {
   using namespace TowerLoRaProtocol;
   DataPacket packet{};
   assert(mock::radioOutput.size() == count * sizeof(packet));
@@ -78,9 +78,10 @@ void acceptPacket(size_t count) {
   assert(validate(packet) && packet.nodeId == LORA_NODE_ID);
   assert(packet.messageId != previousMessageId);
   previousMessageId = packet.messageId;
-  constexpr uint8_t expectedFlags =
-      FLAG_X_VALID | FLAG_Y_VALID | FLAG_Z_VALID | FLAG_TEMPERATURE_VALID | FLAG_BATTERY_VALID;
-  assert((packet.validFlags & expectedFlags) == expectedFlags);
+  constexpr uint8_t angleFlags = FLAG_X_VALID | FLAG_Y_VALID | FLAG_Z_VALID | FLAG_FAST_ORIENTATION;
+  constexpr uint8_t sensorFlags = FLAG_TEMPERATURE_VALID | FLAG_BATTERY_VALID;
+  assert((packet.validFlags & sensorFlags) == sensorFlags);
+  assert((packet.validFlags & angleFlags) == (expectOrientation ? angleFlags : 0));
   assert(packet.batteryMillivolts == 12230 && packet.temperatureCentidegreesC == 3352);
   assert(digitalRead(BATTERY_MEASURE_PIN) == LOW && towerSensors.data().batteryValid);
   AckPacket ack{};
@@ -226,11 +227,43 @@ void onRelease(unsigned slot) {
     mock::pinLevel[LORA_AUX_PIN] = HIGH;
   }
   if (slot == 10420) acceptPacket(4);
-  if (slot == 10421) {
-    assert(nodeLoRa.status() == NodeLoRaStatus::SUCCESS);
+  if (slot == 10421) assert(nodeLoRa.status() == NodeLoRaStatus::SUCCESS);
+
+  static unsigned auxHeldAt = 0, sixthSentAt = 0;
+  constexpr size_t packetSize = sizeof(TowerLoRaProtocol::DataPacket);
+  if (slot > 10421 && !auxHeldAt && nodeLoRa.status() == NodeLoRaStatus::READY) {
+    auxHeldAt = slot;
+    assert(data.orientationValid && mock::radioOutput.size() == 4 * packetSize);
+    mock::pinLevel[LORA_AUX_PIN] = LOW;
+    mpuWire.available = false;
+    // A delayed ACK for the preceding cycle cannot finish this unsent packet.
+    TowerLoRaProtocol::AckPacket lateAck{};
+    lateAck.nodeId = LORA_NODE_ID;
+    lateAck.messageId = previousMessageId;
+    lateAck.status = TowerLoRaProtocol::ACK_DUPLICATE;
+    TowerLoRaProtocol::finalize(lateAck);
+    mock::radioInput.append(reinterpret_cast<const char*>(&lateAck), sizeof(lateAck));
+  }
+  if (auxHeldAt && slot == auxHeldAt + 6) {
+    assert(!data.orientationValid && mock::radioOutput.size() == 4 * packetSize);
+    mock::pinLevel[LORA_AUX_PIN] = HIGH;
+  }
+  if (auxHeldAt && slot == auxHeldAt + 10) {
+    acceptPacket(5, false);
+    mpuWire.available = true;
+  }
+  if (!sixthSentAt && mock::radioOutput.size() == 6 * packetSize) {
+    sixthSentAt = slot;
+    assert(data.orientationValid);
+    mpuWire.available = false; // No ACK. This pose may not be replayed past the interruption.
+  }
+  if (sixthSentAt && slot == sixthSentAt + 18) mpuWire.available = true;
+  if (sixthSentAt && slot == sixthSentAt + 100) {
+    assert(data.orientationValid && mock::radioOutput.size() == 6 * packetSize);
+    assert(nodeLoRa.status() == NodeLoRaStatus::FAILED);
     throw mock::EndSimulation{};
   }
-  assert(slot <= 10421);
+  assert(slot <= 16600);
 }
 } // namespace
 

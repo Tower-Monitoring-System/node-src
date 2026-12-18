@@ -39,7 +39,6 @@ private:
     DISCONNECTED_SLEEP,
     WAITING_BATTERY,
     WAKING,
-    READY_TO_SNAPSHOT,
     WAITING_SEND_AUX,
     WAITING_ACK,
     RETRY_DELAY,
@@ -83,6 +82,7 @@ private:
   uint32_t _bootSessionSeed;
   uint32_t _messageSequence;
   uint8_t _attemptCount;
+  bool _imuInterrupted = false;
   TowerLoRaProtocol::DataPacket _currentPacket;
   TowerLoRaProtocol::PacketParser _parser;
 

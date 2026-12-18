@@ -4,9 +4,11 @@
 #include <cstdio>
 
 int main() {
+  namespace wire = TowerLoRaProtocol;
   nodeimu::TowerInclination pipeline;
   imu::SensorCalibration calibration;
   nodeimu::BaselineCapture capture;
+  wire::PacketParser parser;
   imu::Sample sample;
   unsigned phase, status;
   long long timeUs;
@@ -25,6 +27,8 @@ int main() {
     }
     if (phase == 3) {
       pipeline.interrupt();
+      calibration.load(calibration.forStorage());
+      capture.restart();
       if (!nodeimu::readBaseline(baseline)) return 2;
       capture.restore(baseline);
     }
@@ -40,12 +44,24 @@ int main() {
       }
     }
     const auto& g = measured.gravity;
-    TowerLoRaProtocol::DataPacket packet{};
-    if (measured.valid())
-      TowerLoRaProtocol::setOrientation(packet, measured.absolute.roll, nodeimu::legacyPitch(measured),
-                                        measured.absolute.tilt);
-    printf("%u,%u,%.9g,%.9g,%.9g,%d,%d\n", sample.sequence, unsigned(measured.valid()), g.x, g.y, g.z,
-           int(packet.xCentidegrees), int(packet.yCentidegrees));
+    const float roll = measured.absolute.roll;
+    const float pitch = nodeimu::legacyPitch(measured);
+    const float tilt = measured.absolute.tilt;
+    wire::DataPacket packet{};
+    if (measured.valid()) wire::setOrientation(packet, roll, pitch, tilt);
+    packet.messageId = sample.sequence;
+    wire::finalize(packet);
+    wire::DataPacket decoded{};
+    wire::AckPacket ack{};
+    auto parsed = wire::ParseResult::NONE;
+    for (size_t i = 0; i < sizeof(packet); ++i)
+      parsed = parser.push(reinterpret_cast<const uint8_t*>(&packet)[i], decoded, ack);
+    if (parsed != wire::ParseResult::DATA || decoded.messageId != sample.sequence) return 4;
+    const float wireRoll = decoded.validFlags & wire::FLAG_X_VALID ? decoded.xCentidegrees / 100.0f : NAN;
+    const float wirePitch = decoded.validFlags & wire::FLAG_Y_VALID ? decoded.yCentidegrees / 100.0f : NAN;
+    const float wireTilt = decoded.validFlags & wire::FLAG_Z_VALID ? decoded.zCentidegrees / 100.0f : NAN;
+    printf("%u,%u,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g\n", sample.sequence,
+           unsigned(measured.valid()), g.x, g.y, g.z, roll, pitch, tilt, wireRoll, wirePitch, wireTilt);
   }
   const auto view = capture.view(nodeimu::baselineFrame(calibration.data()));
   const auto& a = view.saved.angles;

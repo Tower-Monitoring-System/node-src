@@ -140,7 +140,7 @@ esp_err_t MaintenanceDashboard::snapshot(httpd_req_t* request) {
     flag(fresh && s.calibrating), flag(fresh && s.gyroConfirmed),
     flag(s.calibration == imu::CalibrationState::Timeout), flag(fresh && s.canCalibrate),
     flag(fresh && s.canStartBaseline()), stateName(b.state),
-    flag(fresh && b.active()), flag(confirmed), static_cast<unsigned long>(confirmed ? b.saved.samples : 0),
+    flag(fresh && b.active()), flag(confirmed), static_cast<unsigned long>(fresh ? b.saved.samples : 0),
     static_cast<unsigned long>(confirmed ? b.saved.samples : fresh && b.active() ? b.collected : 0),
     static_cast<unsigned long>(b.target), bx, by, bz);
   if (n < 0 || static_cast<size_t>(n) >= sizeof(body)) return reply(request, "500 Internal Server Error", "{}");

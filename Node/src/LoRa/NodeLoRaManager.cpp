@@ -69,8 +69,10 @@ void NodeLoRaManager::update(uint32_t now, TowerSensors &sensors) {
   }
   _adc2Suspended = suspended;
 
-  if (_state == State::WAITING_SEND_AUX ||
-      _state == State::WAITING_ACK || _state == State::RETRY_DELAY) {
+  if ((_state == State::WAITING_ACK || _state == State::RETRY_DELAY) && !sensors.data().orientationValid)
+    _imuInterrupted = true;
+
+  if (_state == State::WAITING_ACK || _state == State::RETRY_DELAY) {
     if (processIncomingAck(now)) {
       return;
     }
@@ -139,7 +141,7 @@ void NodeLoRaManager::update(uint32_t now, TowerSensors &sensors) {
     case State::WAKING:
       if (isModeReady(now)) {
         setStatus(NodeLoRaStatus::READY);
-        _state = State::READY_TO_SNAPSHOT;
+        _state = State::WAITING_SEND_AUX;
         _stateStartedAt = now;
       } else if (modeTimedOut(now)) {
         _batteryRequestId = TowerSensors::INVALID_BATTERY_REQUEST_ID;
@@ -147,12 +149,14 @@ void NodeLoRaManager::update(uint32_t now, TowerSensors &sensors) {
       }
       break;
 
-    case State::READY_TO_SNAPSHOT: {
-      const TowerSensorData &sensorData = sensors.data();
+    case State::WAITING_SEND_AUX:
+      if (!isAuxStableReady(now)) {
+        if (now - _stateStartedAt >= MODE_TIMEOUT_MS) enterDisconnectedSleep(now, "SEND AUX");
+        break;
+      }
       if (!sensors.didBatteryMeasurementSucceed(_batteryRequestId) ||
-          !sensorData.batteryValid || !isfinite(sensorData.batteryVoltage)) {
-        Serial.println(
-            "[LORA] BATTERY became invalid; telemetry cycle skipped");
+          !sensors.data().batteryValid || !isfinite(sensors.data().batteryVoltage)) {
+        Serial.println("[LORA] BATTERY became invalid; telemetry cycle skipped");
         _batteryRequestId = TowerSensors::INVALID_BATTERY_REQUEST_ID;
         setStatus(NodeLoRaStatus::FAILED);
         _resultVisibleUntil = now + RESULT_DISPLAY_MS;
@@ -161,22 +165,13 @@ void NodeLoRaManager::update(uint32_t now, TowerSensors &sensors) {
         break;
       }
 
+      // Snapshot at UART send time so an AUX stall never queues an old orientation.
       discardStaleInput();
-      prepareSnapshot(sensorData);
+      prepareSnapshot(sensors.data());
       _resumeBatteryRetry = false;
       _batteryRequestId = TowerSensors::INVALID_BATTERY_REQUEST_ID;
       _batteryCycleFromDisconnected = false;
-      _state = State::WAITING_SEND_AUX;
-      _stateStartedAt = now;
-      break;
-    }
-
-    case State::WAITING_SEND_AUX:
-      if (isAuxStableReady(now)) {
-        sendCurrentPacket(now);
-      } else if (now - _stateStartedAt >= MODE_TIMEOUT_MS) {
-        enterDisconnectedSleep(now, "SEND AUX");
-      }
+      sendCurrentPacket(now);
       break;
 
     case State::WAITING_ACK:
@@ -197,7 +192,10 @@ void NodeLoRaManager::update(uint32_t now, TowerSensors &sensors) {
       break;
 
     case State::RETRY_DELAY:
-      if (timeReached(now, _retryAt) && isAuxStableReady(now)) {
+      if (_imuInterrupted && (_currentPacket.validFlags & FLAG_FAST_ORIENTATION)) {
+        // An ACK can still finish this transaction. Never retry its pose across an IMU interruption.
+        completeSession(now, false);
+      } else if (timeReached(now, _retryAt) && isAuxStableReady(now)) {
         sendCurrentPacket(now);
       } else if (now - _stateStartedAt >= MODE_TIMEOUT_MS) {
         enterDisconnectedSleep(now, "RETRY AUX");
@@ -401,6 +399,7 @@ void NodeLoRaManager::prepareSnapshot(const TowerSensorData &sensorData) {
       (_currentPacket.validFlags & FLAG_BATTERY_VALID) != 0U ? "OK"
                                                              : "MISSING");
   _attemptCount = 0U;
+  _imuInterrupted = false;
   _parser.reset();
 }
 

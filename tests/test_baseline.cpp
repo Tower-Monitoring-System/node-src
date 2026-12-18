@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 using namespace nodeimu;
 using imu::SampleStatus;
@@ -236,10 +237,11 @@ void sampleSlot(unsigned n) {
     mock::failWrite = false;
     Wire.respondingAddress = 0;
   } else if (n == 2050) {
-    assert(!s.connected && s.gyroConfirmed && s.baseline.confirmed);
+    assert(!s.connected && !s.gyroConfirmed && s.baseline.confirmed);
     Wire.respondingAddress = 0x68;
   } else if (n == 2130) {
-    assert(s.connected && s.inclination.valid() && s.measurementsReady());
+    assert(s.connected && s.inclination.valid() && !s.gyroConfirmed && s.baseline.confirmed);
+    assert(s.canCalibrate && !s.canStartBaseline());
     assert(s.baseline.saved.angles.roll == 5 && s.baseline.saved.samples == 1234);
     assert(sampler.requestMaintenance(MaintenanceCommand::Reset));
   } else if (n == 2140) {
@@ -277,6 +279,69 @@ void sampleSlot(unsigned n) {
   mock::nvsAllowed = false;
 }
 
+enum class Interruption { GyroCollection, BaselineCollection, BaselineQueued };
+
+void testPowerInterruption(Interruption stop) {
+  mock::nvs.clear();
+  imu::CalibrationData saved;
+  saved.gyroConfirmed = true;
+  saved.gyroBiasTemperatureC = 30;
+  assert(imu::writeCalibration(saved));
+  if (stop == Interruption::GyroCollection)
+    assert(writeBaseline({{5,0,5}, 1500, baselineFrame(saved)}));
+  const auto savedPose = mock::nvs.count("node-baseline/pose")
+      ? mock::nvs.at("node-baseline/pose") : std::vector<uint8_t>{};
+
+  MpuSampler running(Wire, 0x68);
+  mock::clockMs = mock::releases = 0;
+  assert(running.begin(18, 19));
+  running.setMaintenance(true);
+  // Power loss drops objects and queues. NVS only preserves writes serviced by the main loop.
+  static MpuSampler* interrupted;
+  static Interruption stage;
+  interrupted = &running;
+  stage = stop;
+  mock::onRelease = +[](unsigned n) {
+    Snapshot s;
+    interrupted->snapshot(s);
+    if (n == 30) assert(interrupted->requestMaintenance(MaintenanceCommand::Calibrate));
+    if (n == 500 && stage == Interruption::GyroCollection) {
+      assert(s.calibrating && s.baseline.confirmed);
+      throw mock::EndSimulation{};
+    }
+    if (n == 2060)
+      assert(s.gyroConfirmed && interrupted->requestMaintenance(MaintenanceCommand::Baseline));
+    if (s.baseline.state == BaselineState::Collecting && stage == Interruption::BaselineCollection)
+      throw mock::EndSimulation{};
+    if (s.baseline.state == BaselineState::Saving && stage == Interruption::BaselineQueued) {
+      assert(!s.baseline.confirmed);
+      throw mock::EndSimulation{};
+    }
+    assert(n < 3700);
+    interrupted->serviceStorage();
+  };
+  try { mock::samplingTask(mock::context); assert(false); }
+  catch (const mock::EndSimulation&) {}
+
+  MpuSampler restored(Wire, 0x68);
+  mock::clockMs = mock::releases = 0;
+  assert(restored.begin(18, 19));
+  mock::onRelease = +[](unsigned n) { if (n == 30) throw mock::EndSimulation{}; };
+  try { mock::samplingTask(mock::context); assert(false); }
+  catch (const mock::EndSimulation&) {}
+  Snapshot after;
+  assert(restored.snapshot(after) && after.connected && after.inclination.valid());
+  assert(!after.gyroConfirmed && !after.calibrating);
+  assert(after.baseline.confirmed == !savedPose.empty() && !after.baseline.active());
+  assert(fabsf(after.inclination.absolute.roll - 5) < .05f);
+  if (savedPose.empty()) assert(!mock::nvs.count("node-baseline/pose"));
+  else {
+    assert(mock::nvs.at("node-baseline/pose") == savedPose);
+    imu::CalibrationData gyro;
+    assert(imu::readCalibration(gyro) && gyro.gyroBiasTemperatureC == 30);
+  }
+}
+
 void testSampler() {
   mock::nvs.clear();
   mock::clockMs = mock::releases = 0;
@@ -308,5 +373,8 @@ int main() {
   testRejection();
   testSlowDriftAndInvalidTemperature();
   testSampler();
-  std::puts("Baseline readiness, wrap, motion, freshness, NVS, abort/retry, storage deadline, reset and live angles passed");
+  testPowerInterruption(Interruption::GyroCollection);
+  testPowerInterruption(Interruption::BaselineCollection);
+  testPowerInterruption(Interruption::BaselineQueued);
+  std::puts("Baseline stability, NVS, abort/retry, power interruption and live angle recovery passed");
 }

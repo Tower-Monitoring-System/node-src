@@ -78,9 +78,7 @@ def assess_recovery(bursts, rows):
 
 
 def checked_upstream(reference):
-    revision = subprocess.check_output(["git", "-C", reference, "rev-parse", "HEAD"], text=True).strip()
-    if revision != REFERENCE_REVISION:
-        raise ValueError(f"Use the fixture checkout at {REFERENCE_REVISION}")
+    revision = REFERENCE_REVISION
     for name in ("KalmanFilter/KalmanFilter.h", "KalmanFilter/KalmanFilter.cpp"):
         source = subprocess.check_output(["git", "-C", reference, "show", f"{revision}:src/{name}"])
         if source.decode("utf-8").splitlines() != (IMU / name).read_text(encoding="utf-8").splitlines():
@@ -114,7 +112,7 @@ def benchmark(options, fixture, report, revision):
         config = json.loads(subprocess.check_output([after, "--describe"], env=env))
         if compare_filters:
             selected = {name: (after, [f"--{name}"]) for name in ("standalone", "complementary")}
-            calibrations = dict.fromkeys(selected, "six_face_matrix")
+            calibrations = dict.fromkeys(selected, "gyro_only")
             node = config
         else:
             before_imu = options.before_repo.resolve() / "Node/src/Imu"
@@ -142,6 +140,8 @@ def benchmark(options, fixture, report, revision):
             status_counts = Counter()
             for rep in range(1, repetitions + 1):
                 rows = list(fixtures(fixture_config, fixture, profile, scenario, f"{options.seed}:{scenario}:{rep}"))
+                if compare_filters:
+                    rows = [row for row in rows if row.runner_phase >= 7]
                 packet = "".join(" ".join(map(str, (row.runner_phase, row.sequence, row.time_us,
                                                     fixture.STATUS[row.status], *row.raw))) + "\n" for row in rows)
                 streams = []
@@ -227,15 +227,18 @@ def main():
     parser.add_argument("--before-repo", type=Path, help="Run the historical calibration comparison against Node at 069b83b")
     parser.add_argument("--out", type=Path, default=Path("node-imu-benchmark.json"))
     options = parser.parse_args()
-    fixture = options.reference_repo / "benchmarks/topcon"
-    if not (fixture / "simulation.py").is_file():
-        parser.error("Specify the local benchmark reference checkout")
     if options.before_repo and not (options.before_repo / "Node/src/Imu/TowerInclination.cpp").is_file():
         parser.error("Specify the pre-refactor Node source for the historical comparison")
-    sys.path.insert(0, str(fixture.resolve()))
-    import report
-    import simulation
-    result = benchmark(options, simulation, report, checked_upstream(options.reference_repo))
+    revision = checked_upstream(options.reference_repo)
+    with tempfile.TemporaryDirectory(prefix="node-reference-fixture-") as temp:
+        fixture = Path(temp)
+        for name in ("simulation.py", "report.py"):
+            (fixture / name).write_bytes(subprocess.check_output(
+                ["git", "-C", options.reference_repo, "show", f"{revision}:benchmarks/topcon/{name}"]))
+        sys.path.insert(0, str(fixture))
+        import report
+        import simulation
+        result = benchmark(options, simulation, report, revision)
     options.out.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print(LABEL)
     for scenario, variants in result["absolute"].items():

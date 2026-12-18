@@ -128,14 +128,15 @@ void release(unsigned n) {
   }
   if (n == 2844) {
     assert(fresh && !frame.connected && !frame.inclination.valid());
-    assert(!frame.calibrating && frame.gyroConfirmed && !frame.measurementsReady());
+    assert(!frame.calibrating && !frame.gyroConfirmed && !frame.measurementsReady());
     Wire.available = true;
   }
   if (n == 2939) active->requestMountReading();
   if (n == 2940) {
-    assert(fresh && frame.connected && frame.inclination.valid() && frame.gyroConfirmed);
+    assert(fresh && frame.connected && frame.inclination.valid() && !frame.gyroConfirmed);
     assert(fabsf(frame.inclination.absolute.roll - 7) < .02f);
-    assert(!frame.calibrating && frame.canStartBaseline());
+    assert(frame.canCalibrate && !frame.canStartBaseline());
+    assert(mock::nvsWrites == 2);
     assert(active->requestMaintenance(nodeimu::MaintenanceCommand::Reset));
   }
   if (n == 5100) {

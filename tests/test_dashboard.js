@@ -169,13 +169,18 @@ async function main() {
     Object.assign(state,{ready:false,gyro:false,canCalibrate:true});
     Object.assign(state.baseline,{state:'Idle',collected:0});
     await waitFor("document.querySelector('#baseX').textContent === '1.235' && document.querySelector('#setBase').disabled");
-    Object.assign(state,{ready:true,gyro:true,canCalibrate:false});
+    Object.assign(state,{ready:false,gyro:true,canCalibrate:false});
+    state.baseline.confirmed = false;
+    await waitFor("document.querySelector('#state').textContent.includes('Saved baseline incompatible') && document.querySelector('#setBase').disabled");
+    assert(await evalJs(liveVisible + ' && ' + baselineHidden + ' && ' + clearAvailable));
+    state.ready = true;
+    state.baseline.confirmed = true;
 
     await evalJs("window.confirm = () => false; document.querySelector('#clearCancel').click()");
     assert.equal(actions.at(-1),'baseline');
     await evalJs("window.confirm = () => true; document.querySelector('#clearCancel').click()");
     Object.assign(state,{ready:false,gyro:false,reset:'clearing'});
-    Object.assign(state.baseline,{state:'Idle',active:false,confirmed:false,collected:0});
+    Object.assign(state.baseline,{state:'Idle',active:false,confirmed:false,collected:0,savedSamples:0});
     await waitFor("document.querySelector('#state').textContent === 'Clearing calibration…'");
     assert(await evalJs(liveVisible + ' && ' + baselineHidden + ' && count > 0'));
     Object.assign(state,{reset:'cleared',canCalibrate:true,canReset:true});

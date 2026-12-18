@@ -178,7 +178,7 @@ function buttons() {
   $('calibrate').setAttribute('aria-busy',String(calibrating));
   $('setBase').setAttribute('aria-busy',String(capturing));
   $('calibrate').classList.toggle('primary',Boolean(s?.canCalibrate || calibrating));
-  $('setBase').classList.toggle('primary',Boolean(capturing || (s?.gyro && !s.ready)));
+  $('setBase').classList.toggle('primary',Boolean(capturing || s?.canBaseline));
   $('calibrate').disabled = Boolean(pending || calibrating || !s?.canCalibrate);
   $('setBase').disabled = Boolean(pending || capturing || !s?.canBaseline);
   const clearCancel = $('clearCancel');
@@ -199,6 +199,7 @@ function render(s) {
   else if (s.calibrating) state = 'Calibrating gyro';
   else if (b.active) state = b.state === 'Waiting for stability' ? 'Hold Node still' : b.state;
   else if (s.ready) state = 'Ready';
+  else if (b.savedSamples && !b.confirmed) state = 'Saved baseline incompatible · press Clear';
   else if (failed && s.gyro) state = b.state + ' · press Set baseline to retry';
   else if (s.gyro) state = 'Press Set baseline';
   else if (s.reset === 'cleared') state = 'Calibration cleared · press Calibrate';
@@ -213,7 +214,8 @@ function render(s) {
   const showBaseline = s.fresh && b.confirmed && !pending;
   ['roll','pitch','spatialTilt'].forEach((id,i) => text(id,format(showLive ? s.live[i] : null)));
   ['baseX','baseY','baseZ'].forEach((id,i) => text(id,format(showBaseline ? b.angles[i] : null)));
-  text('baselineState', showBaseline ? 'Confirmed · ' + b.savedSamples + ' samples' : b.active ? b.state : 'Baseline unset');
+  text('baselineState', showBaseline ? 'Confirmed · ' + b.savedSamples + ' samples' :
+    b.active ? b.state : b.savedSamples && !b.confirmed ? 'Saved baseline retained' : 'Baseline unset');
   const target = b.target || 1500;
   const collected = b.active || showBaseline ? Math.min(b.collected,target) : 0;
   $('progress').max = target;
