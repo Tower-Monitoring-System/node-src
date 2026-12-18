@@ -22,10 +22,6 @@ Use a 115200 baud Serial Monitor with newline termination.
 
 The verified mounting maps Node axes to Sensor `(+1, -2, -3)`. Use `IMU MOUNT ON` and `IMU MOUNT OFF` to log raw, calibrated and remapped vectors plus the filtered absolute angles. [Physical verification procedure](docs/MPU6050_MOUNTING.md)
 
-### LoRa v1 and OLED
-
-OLED, the dashboard and LoRa v1 use X for roll, Y for legacy pitch and Z for absolute spatial tilt (0–180°). Spatial tilt is the angle between the filtered gravity vector and the upright axis. It is available when the gravity estimate is ready, including before gyro calibration. LoRa retains its v1 packet format. Consumers that display historical Z should distinguish earlier azimuth readings from spatial tilt in this firmware.
-
 ## Commission the baseline over the maintenance dashboard
 
 1. Fix the enclosure on the tower. Hold the GPIO23 button for 2 seconds to turn on the access point. A short press still wakes the OLED.
@@ -38,16 +34,3 @@ OLED, the dashboard and LoRa v1 use X for roll, Y for legacy pitch and Z for abs
 Dashboard roll, pitch, spatial tilt and the live chart are available with valid MPU6050 samples. A compatible CRC-checked baseline is restored from NVS after reboot and remains confirmed across I²C recovery. Apps Script uses its separately confirmed X/Y baseline for relative tilt and alarms. [Capture settings](Node/src/Imu/BaselineCapture.h) · [Relative tilt benchmark](tests/RELATIVE_BENCHMARK_REPORT.md)
 
 While Wi-Fi owns ADC2, the Node pauses LM35 and battery measurements. The existing relay state is retained, and a scheduled telemetry cycle that needs a fresh battery reading can be skipped. With Wi-Fi off, ADC2 restarts from fresh data. [ESP32 ADC2 limitation](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-reference/peripherals/gpio.html)
-
-## Build and verify
-
-```sh
-arduino-cli compile --fqbn esp32:esp32:esp32 --warnings all Node
-python tests/run_tests.py
-node tests/test_dashboard.js /path/to/chromium
-python tests/benchmark_node.py --reference-repo ../read-value-mpu6050-sensor
-```
-
-The filter benchmark replays the companion synthetic fixture at `32a1d6a` through both processing paths with identical calibration and timestamps. To reproduce the earlier calibration benchmark, pass `--before-repo` with a source archive or checkout of Node at `069b83b`. A C++17 compiler is required. Specify it with `--cxx` or `CXX`. [Benchmark procedure and results](tests/BENCHMARK_REPORT.md)
-
-The Complementary and Kalman implementations and sensor calibration were imported from `read-value-mpu6050-sensor` revision `32a1d6a`. The upstream license is in [LICENSE.reference-imu](Node/src/Imu/LICENSE.reference-imu).
