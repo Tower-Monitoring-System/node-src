@@ -1,7 +1,16 @@
 #include "Tower_Sensors.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
+
+namespace {
+const char* commandStatus(nodeimu::CommandState state) {
+  static constexpr const char* labels[] = {"idle", "rejected", "capturing", "saving",
+                                           "saved", "storage error", "unchanged"};
+  return labels[static_cast<unsigned>(state)];
+}
+} // namespace
 
 TowerSensors::TowerSensors(TwoWire &mpuWire, uint8_t mpuAddress)
     : _mpu(mpuWire, mpuAddress),
@@ -72,6 +81,8 @@ void TowerSensors::update(uint32_t now) {
   // LM35 va Battery co attenuation rieng tung pin, nen khong can dung LM35
   // trong cua so do Battery. Hai phep doc van dien ra tuan tu trong loop.
   updateLm35(now);
+  _mpu.serviceStorage();
+  serviceImuConsole();
 }
 
 const TowerSensorData &TowerSensors::data() const { return _data; }
@@ -114,6 +125,10 @@ void TowerSensors::updateMpu() {
   nodeimu::Snapshot sample;
   const bool fresh = _mpu.snapshot(sample);
   _mpuReady = fresh && sample.connected;
+  if (fresh && sample.command != _lastImuCommand) {
+    _lastImuCommand = sample.command;
+    Serial.printf("[IMU] %s\n", commandStatus(sample.command));
+  }
   const auto& tilt = sample.inclination;
   _data.orientationValid = _data.structuralTiltValid = _mpuReady && tilt.valid;
   _data.relativeTiltValid = _data.structuralTiltValid && isfinite(tilt.relative.tilt);
@@ -135,6 +150,53 @@ void TowerSensors::updateMpu() {
   if (fresh && tilt.alarm != _data.tiltAlarmActive) {
     _data.tiltAlarmActive = tilt.alarm;
     Serial.println(tilt.alarm ? "[TILT] ALARM CONFIRMED" : "[TILT] Alarm cleared");
+  }
+}
+
+void TowerSensors::serviceImuConsole() {
+  for (unsigned i = 0; i < 32 && Serial.available() > 0; ++i) {
+    const int c = Serial.read();
+    if (c == '\r') continue;
+    if (c == '\n') {
+      if (_imuCommandLength && !_imuCommandOverflow) {
+        _imuCommand[_imuCommandLength] = 0;
+        handleImuCommand();
+      }
+      _imuCommandLength = 0;
+      _imuCommandOverflow = false;
+    } else if (c >= 0 && !_imuCommandOverflow) {
+      if (_imuCommandLength + 1 < sizeof(_imuCommand)) _imuCommand[_imuCommandLength++] = char(c);
+      else _imuCommandOverflow = true;
+    }
+  }
+}
+
+void TowerSensors::handleImuCommand() {
+  if (strcmp(_imuCommand, "IMU STATUS") == 0) {
+    nodeimu::Snapshot sample;
+    if (!_mpu.snapshot(sample)) {
+      Serial.println("[IMU] No fresh snapshot");
+      return;
+    }
+    Serial.printf("[IMU] device=%s accel=%s gyro=%s gyroState=%u sample=%u stage=%u state=%u "
+                  "baseline=%s capture=%u/%u operation=%s skipped=%lu\n",
+                  sample.connected ? "connected" : "offline",
+                  sample.accelConfirmed ? "confirmed" : "uncalibrated",
+                  sample.gyroConfirmed ? "confirmed" : "unconfirmed",
+                  unsigned(sample.calibration), unsigned(sample.sampleStatus), unsigned(nodeimu::kProductionStage),
+                  unsigned(sample.inclination.state), sample.inclination.baselineValid ? "commissioned" : "missing",
+                  unsigned(sample.capture.accepted), unsigned(config::kBaselineCaptureSamples),
+                  commandStatus(sample.command),
+                  static_cast<unsigned long>(sample.skippedSlots));
+  } else if (strcmp(_imuCommand, "IMU BASELINE") == 0) {
+    Serial.println(_mpu.requestBaseline() ? "[IMU] Baseline request queued" : "[IMU] Baseline unavailable or busy");
+  } else if (strncmp(_imuCommand, "IMU ACC ", 8) == 0) {
+    imu::AccelCalibration a;
+    char extra;
+    const int fields = sscanf(_imuCommand + 8, "%f %f %f %f %f %f %c", &a.offsetG.x, &a.offsetG.y,
+                              &a.offsetG.z, &a.scale.x, &a.scale.y, &a.scale.z, &extra);
+    Serial.println(fields == 6 && _mpu.requestAccelerometer(a) ? "[IMU] Calibration request queued" :
+                   "[IMU] Calibration invalid or busy");
   }
 }
 

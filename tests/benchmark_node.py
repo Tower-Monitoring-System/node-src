@@ -1,4 +1,4 @@
-"""Benchmark the Node pipeline and its standalone stage against the independent fixture."""
+"""Compare the Node publication and reference pipeline on independent TOPCON fixtures."""
 import argparse
 from collections import defaultdict
 import csv
@@ -11,113 +11,158 @@ import subprocess
 import sys
 import tempfile
 
-from run_tests import ROOT, TESTS, build, pipeline_sources
+from run_tests import DSP, ROOT, TESTS, build, pipeline_sources
 
 LABEL = "SIMULATED â€” NOT EXPERIMENTAL TOPCON GM-55 DATA"
-STAGES = ("Kalman Standalone", "Node cascade")
 MODES = ("absolute", "relative")
 AXES = ("x", "y", "z")
+TOLERANCE_DEG = 1e-6
+SCENARIOS = {"ideal": 5, "static": 5, "dynamic": 1, "clean_step": 1, "temperature": 1,
+             "vibration": 1, "full_range": 1, "faults": 1}
+
+
+def fixtures(config, fixture, profile, scenario, seed):
+    if scenario == "clean_step":
+        session = fixture.Session(config, replace(profile, external_linear_g=(0, 0, 0)), "ideal", seed, 0)
+        yield from session.prepare(config)
+        yield from session.event()
+        return
+    source = "static" if scenario == "faults" else scenario
+    for row in fixture.simulate(config, profile, source, seed, 0, custom=()):
+        if scenario == "faults" and row.phase == "measure" and row.sequence % 31 < 3:
+            yield replace(row, status="i2c_error", raw=(math.nan,) * 6 + (row.raw[-1],))
+        else:
+            yield row
+
+
+def execute(executable, env, stage, packet):
+    run = subprocess.run([executable, str(stage)], input=packet, text=True, capture_output=True, env=env)
+    if run.returncode:
+        raise RuntimeError(f"{executable.name}: {run.stderr}")
+    return csv.reader(run.stdout.splitlines()), json.loads(run.stderr)
+
+
+def verify_row(expected, actual):
+    if len(expected) != len(actual) or expected[0] != actual[0]:
+        raise ValueError("Production and reference frame layouts differ")
+    deltas = []
+    for a, b in zip(map(float, expected[1:]), map(float, actual[1:]), strict=True):
+        if math.isnan(a) and math.isnan(b):
+            continue
+        if not (math.isfinite(a) and math.isfinite(b) and abs(a - b) <= TOLERANCE_DEG):
+            raise ValueError(f"Frame {actual[0]} differs: reference {a}, Node {b}")
+        deltas.append(abs(a - b))
+    return len(deltas), max(deltas, default=0)
 
 
 def benchmark(options, fixture, report):
-    args = options
+    source = options.reference_repo.resolve() / "src"
     profile = fixture.Profile()
     accumulators = defaultdict(lambda: [report.Stats() for _ in AXES])
-    response = {}
+    performance, response = {}, {}
+    checked_frames = checked_axes = 0
+    max_difference = 0.0
 
-    def collect(scenario, mode, stage, resolution, reference, estimate):
-        key = (scenario, mode, stage, resolution)
-        for stats, difference, expected in zip(accumulators[key], report.errors(reference, estimate), reference):
-            stats.add(difference, expected)
+    def collect(scenario, mode, resolution, reference, estimate):
+        for stats, error, target in zip(accumulators[scenario, mode, resolution],
+                                        report.errors(reference, estimate), reference):
+            stats.add(error, target)
 
-    with tempfile.TemporaryDirectory(prefix="node-imu-benchmark-") as temp:
+    with tempfile.TemporaryDirectory(prefix="node-reference-benchmark-") as temp:
         directory = Path(temp)
-        binary, env = build(args.cxx, directory, "bench", [TESTS / "benchmark.cpp", *pipeline_sources()])
-        config = json.loads(subprocess.check_output([binary, "--describe"], env=env))
-        for scenario, repetitions in (("ideal", 5), ("static", 5), ("dynamic", 1),
-                                      ("clean_step", 1), ("vibration", 1)):
+        native, env = build(options.cxx, directory, "node", [TESTS / "benchmark.cpp", *pipeline_sources()])
+        reference, _ = build(options.cxx, directory, "reference",
+                             ["-DREFERENCE_BUILD", "-iquote", source, TESTS / "benchmark.cpp",
+                              *(source / module / f"{module}.cpp" for module in DSP)])
+        config = json.loads(subprocess.check_output([native, "--describe"], env=env))
+        stage = config["stage"]
+        for scenario, repetitions in SCENARIOS.items():
+            timings = {"reference": [], "node": []}
             for rep in range(1, repetitions + 1):
-                seed = f"{args.seed}:{scenario}:{rep}"
-                if scenario == "clean_step":
-                    session = fixture.Session(config, replace(profile, external_linear_g=(0, 0, 0)),
-                                              "ideal", seed, 0)
-                    rows = [*session.prepare(config), *session.event()]
-                else:
-                    rows = list(fixture.simulate(config, profile, scenario, seed, 0, custom=()))
+                seed = f"{options.seed}:{scenario}:{rep}"
+                rows = list(fixtures(config, fixture, profile, scenario, seed))
                 origin = next(row.reference for row in rows if row.phase == "baseline")
                 packet = "".join(" ".join(map(str, (row.runner_phase, row.sequence, row.time_us,
                                                     fixture.STATUS[row.status], *row.raw))) + "\n" for row in rows)
-                measured = subprocess.check_output([binary], input=packet, text=True, env=env)
-                group = defaultdict(list)
-                trace = defaultdict(list)
-                start = None
-                for row, decoded in zip((r for r in rows if r.runner_phase >= 9),
-                                        csv.reader(measured.splitlines()), strict=True):
-                    if int(decoded[0]) != row.sequence or len(decoded) != 14:
-                        raise ValueError("Native Node output does not match fixture sequence")
+                actual_rows, actual_timing = execute(native, env, stage, packet)
+                expected_rows, expected_timing = execute(reference, env, stage, packet)
+                timings["reference"].append(expected_timing)
+                timings["node"].append(actual_timing)
+                grouped, trace, start = defaultdict(list), [], None
+                after_baseline = (row for row in rows if row.runner_phase >= 9)
+                for row, expected, actual in zip(after_baseline, expected_rows, actual_rows, strict=True):
+                    if row.sequence != int(actual[0]) or len(actual) != 1 + 8 * 6:
+                        raise ValueError("Node output does not match the fixture")
+                    n, delta = verify_row(expected, actual)
+                    checked_frames += 1
+                    checked_axes += n
+                    max_difference = max(delta, max_difference)
                     if row.phase not in fixture.SCORED:
                         continue
                     if start is None:
                         start = row.time_us
                     refs = (fixture.angles(row.reference), fixture.relative(origin, row.reference))
-                    for i, stage in enumerate(STAGES):
-                        for j, mode in enumerate(MODES):
-                            offset = 2 + i * 6 + j * 3
-                            estimate = tuple(float(v) for v in decoded[offset:offset + 3])
-                            ref = refs[j]
-                            collect(scenario, mode, stage, "samples", ref, estimate)
-                            if row.phase == "measure":
-                                group[row.posture, mode, stage].append((ref, estimate))
-                            if row.phase == "event" and mode == "absolute":
-                                trace[stage].append(((row.time_us - start) / 1e6, estimate[0]))
-                for (_, mode, stage), pairs in group.items():
+                    for index, mode in enumerate(MODES):
+                        begin = 1 + 7 * 6 + index * 3
+                        estimate = tuple(map(float, actual[begin:begin + 3]))
+                        target = refs[index]
+                        collect(scenario, mode, "samples", target, estimate)
+                        if row.phase == "measure":
+                            grouped[row.posture, mode].append((target, estimate))
+                        if row.phase == "event" and mode == "absolute":
+                            trace.append(((row.time_us - start) / 1e6, estimate[0]))
+                for (_, mode), pairs in grouped.items():
                     coverage = math.ceil(.8 * len(pairs))
-                    ref, estimate = (tuple(report.representative([pair[k][axis] for pair in pairs],
-                                                                 axis == 0, coverage if k else 1)
-                                           for axis in range(3)) for k in range(2))
-                    collect(scenario, mode, stage, "pairs", ref, estimate)
+                    actual = [tuple(report.representative([p[i][axis] for p in pairs], axis == 0, coverage if i else 1)
+                                    for axis in range(3)) for i in range(2)]
+                    collect(scenario, mode, "pairs", *actual)
                 if trace:
-                    response[scenario] = {stage: report.response(samples, .4, .9)
-                                          for stage, samples in trace.items()}
+                    response[scenario] = report.response(trace, .4, .9)
+            performance[scenario] = {name: {
+                "mean_us": sum(r["total_us"] for r in runs) / sum(r["frames"] for r in runs),
+                "max_us": max(r["max_us"] for r in runs), "sample_count": sum(r["frames"] for r in runs)}
+                for name, runs in timings.items()}
 
-    results = {}
-    for (scenario, mode, stage, resolution), axes in accumulators.items():
-        stats = dict(zip(AXES, (a.result() for a in axes)))
-        run = results.setdefault(scenario, {}).setdefault(resolution, {}).setdefault(mode, {})
-        run[stage] = {"axes": stats}
-        if resolution == "pairs":
-            run[stage]["status"] = "PASS" if report.acceptance(stats, 65) else "FAIL"
-    source_commit = subprocess.check_output(["git", "-C", args.reference_repo, "rev-parse", "HEAD"],
-                                           text=True).strip()
-    return {"provenance": LABEL, "seed": args.seed, "fixture_revision": source_commit,
-            "hardware_dynamics": "Idealized acquisition with configurable interference, after DLPF",
-            "node_config": config, "sensor_profile": vars(profile), "targets": report.TARGETS,
-            "metrics": results, "response": response}
+    metrics = {}
+    for (scenario, mode, resolution), axes in accumulators.items():
+        stats = dict(zip(AXES, (axis.result() for axis in axes)))
+        bucket = metrics.setdefault(scenario, {}).setdefault(resolution, {})
+        bucket[mode] = {"axes": stats}
+        for entry in stats.values():
+            entry["coverage"] = entry["valid"] / (entry["valid"] + entry["invalid"])
+        if resolution == "pairs" and scenario in ("static", "ideal"):
+            bucket[mode]["status"] = "PASS" if report.acceptance(stats, 65) else "FAIL"
+    revision = subprocess.check_output(["git", "-C", options.reference_repo, "rev-parse", "HEAD"],
+                                       text=True).strip()
+    return {"provenance": LABEL, "seed": options.seed, "reference_revision": revision, "node": config,
+            "scenario_repetitions": SCENARIOS, "profile": vars(profile), "targets_deg": report.TARGETS,
+            "equivalence": {"tolerance_deg": TOLERANCE_DEG, "frames": checked_frames,
+                            "finite_values": checked_axes, "maximum_difference_deg": max_difference},
+            "metrics": metrics, "response": response, "host_performance": performance}
 
 
 def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cxx", default=os.environ.get("CXX", "g++"))
     parser.add_argument("--seed", type=int, default=302055)
     parser.add_argument("--reference-repo", type=Path, default=ROOT.parent / "read-value-mpu6050-sensor")
     parser.add_argument("--out", type=Path, default=Path("node-imu-benchmark.json"))
     options = parser.parse_args()
-    fixture_path = options.reference_repo / "benchmarks/topcon"
-    if not (fixture_path / "simulation.py").is_file():
+    fixture = options.reference_repo / "benchmarks/topcon"
+    if not (fixture / "simulation.py").is_file():
         parser.error("Specify the local read-value-mpu6050-sensor checkout with the TOPCON benchmark")
-    sys.path.insert(0, str(fixture_path.resolve()))
-    import simulation
+    sys.path.insert(0, str(fixture.resolve()))
     import report
+    import simulation
     result = benchmark(options, simulation, report)
     options.out.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     print(LABEL)
-    for name in ("ideal", "static", "vibration", "dynamic"):
-        group = result["metrics"][name]
-        for mode, frames in group.get("pairs", group["samples"]).items():
-            for stage, entry in frames.items():
-                z = entry["axes"]["z"]
-                print(f"{name:10s} {mode:8s} {stage:18s} Z MAE={z['mae']:.5f} "
-                      f"RMSE={z['rmse']:.5f} max={z['max_error']:.5f} {entry.get('status','')}")
+    print(json.dumps(result["equivalence"]))
+    for scenario, groups in result["metrics"].items():
+        for mode, entry in groups.get("pairs", groups["samples"]).items():
+            z = entry["axes"]["z"]
+            print(f"{scenario:12s} {mode:8s} Z MAE={z['mae']:.5f} RMSE={z['rmse']:.5f} "
+                  f"Max={z['max_error']:.5f} N={z['valid']} invalid={z['invalid']} {entry.get('status','')}")
     print(json.dumps(result["response"], indent=2))
     print(options.out.resolve())
 

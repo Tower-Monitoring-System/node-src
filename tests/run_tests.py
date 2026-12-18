@@ -10,7 +10,7 @@ IMU = ROOT / "Node/src/Imu"
 LORA = ROOT / "Node/src/LoRa"
 TESTS = ROOT / "tests"
 DSP = ("ComplementaryFilter", "KalmanFilter", "MovingAverageFilter", "SensorCalibration",
-       "SignalStatistics", "TiltCalculator")
+       "SignalStatistics", "TiltCalculator", "InclinationPipeline")
 
 
 def build(cxx, directory, name, sources):
@@ -33,10 +33,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix="node-imu-tests-") as temp:
         directory = Path(temp)
         driver = IMU / "MPU6050Driver/MPU6050Driver.cpp"
+        stores = [IMU / "BaselineStore.cpp", IMU / "SensorCalibration/CalibrationStore.cpp"]
         suites = {
+            "persistence": [TESTS / "test_persistence.cpp", *stores, *pipeline_sources()],
             "driver": [TESTS / "test_driver.cpp", driver],
             "inclination": [TESTS / "test_inclination.cpp", *pipeline_sources(), LORA / "LoRaProtocol.cpp"],
-            "scheduler": [TESTS / "test_sampler.cpp", IMU / "MpuSampler.cpp", driver, *pipeline_sources()],
+            "scheduler": [TESTS / "test_sampler.cpp", IMU / "MpuSampler.cpp", driver, *stores, *pipeline_sources()],
         }
         for name, sources in suites.items():
             binary, env = build(cxx, directory, name, sources)

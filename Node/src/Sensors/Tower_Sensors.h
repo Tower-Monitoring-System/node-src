@@ -188,6 +188,10 @@ private:
   uint8_t _batteryAdcPin;
   bool _mpuReady;
   TowerSensorData _data;
+  char _imuCommand[112]{};
+  size_t _imuCommandLength = 0;
+  bool _imuCommandOverflow = false;
+  nodeimu::CommandState _lastImuCommand = nodeimu::CommandState::Idle;
 
   uint16_t _lm35RawSamples[LM35_WINDOW_SIZE];
   uint16_t _lm35MilliVoltSamples[LM35_WINDOW_SIZE];
@@ -215,6 +219,8 @@ private:
   uint32_t _lastBatteryDiagnosticAt;
 
   void updateMpu();
+  void serviceImuConsole();
+  void handleImuCommand();
 
   void updateLm35(uint32_t now);
   void processLm35Window(uint32_t now);

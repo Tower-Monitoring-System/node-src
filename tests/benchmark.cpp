@@ -1,5 +1,10 @@
+#include "InclinationPipeline/InclinationPipeline.h"
+#ifndef REFERENCE_BUILD
 #include "TowerInclination.h"
+#endif
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 
 namespace {
@@ -7,14 +12,20 @@ using namespace imu;
 
 void print(Angles angles) { std::printf(",%.9g,%.9g,%.9g", angles.roll, angles.pitch, angles.tilt); }
 
-int run() {
+int run(Stage selected) {
+#ifdef REFERENCE_BUILD
+  InclinationPipeline pipeline;
+#else
+  if (selected != nodeimu::kProductionStage) throw std::runtime_error("Wrong configured Node stage");
   nodeimu::TowerInclination pipeline;
+#endif
   SensorCalibration calibration;
-  double faceSum[6]{}, baselineSum[3]{};
-  unsigned faceCount[6]{}, lastPhase = 0, previousBaselineCount = 0;
-  Vec3 standaloneBaseline;
-  Angles baselineAngles;
-  while (true) {
+  double faceSum[6]{};
+  unsigned faceCount[6]{}, lastPhase = 0, samples = 0;
+  double totalUs = 0, maxUs = 0;
+  Baseline baseline;
+  bool started = false;
+  for (;;) {
     unsigned phase, seq, status;
     long long now;
     Sample sample;
@@ -50,51 +61,70 @@ int run() {
       if (calibration.active()) calibration.update(sample);
     } else {
       if (!calibration.data().gyroConfirmed) throw std::runtime_error("Gyro calibration did not finish");
-      const auto frame = pipeline.update(sample, calibration.data());
-      const auto stand = frame.standaloneGravity;
+      const auto start = std::chrono::steady_clock::now();
+#ifdef REFERENCE_BUILD
+      const auto ref = pipeline.update(sample, calibration.data(), selected);
+#else
+      const auto measured = pipeline.update(sample, calibration.data());
+      const auto& ref = pipeline.referenceFrame();
+#endif
+      const auto elapsed = std::chrono::duration<double, std::micro>(
+          std::chrono::steady_clock::now() - start).count();
       if (phase == 8) {
-        const unsigned n = frame.baselineSamples;
-        if (n < previousBaselineCount) for (double& sum : baselineSum) sum = 0;
-        if (n > previousBaselineCount) {
-          baselineSum[0] += stand.x;
-          baselineSum[1] += stand.y;
-          baselineSum[2] += stand.z;
-          if (n == config::kBaselineCaptureSamples) {
-            standaloneBaseline = tilt::normalized({float(baselineSum[0]), float(baselineSum[1]),
-                                                   float(baselineSum[2])});
-            baselineAngles = tilt::fromGravity(standaloneBaseline);
-          }
-        }
-        previousBaselineCount = n;
+#ifdef REFERENCE_BUILD
+        if (!started && ref.ready && ref.stable) started = pipeline.startBaseline(ref, now, selected);
+        if (pipeline.baselineProgress().state == BaselineState::Complete) baseline = pipeline.baseline();
+#else
+        if (!started) started = pipeline.startBaseline(now);
+        if (pipeline.takeCompletedBaseline(baseline)) pipeline.setCommissionedBaseline(baseline);
+#endif
       } else {
-        if (!tilt::hasDirection(standaloneBaseline)) throw std::runtime_error("Baseline did not finish");
-        const Angles standalone = tilt::fromGravity(stand);
-        const Angles relative{tilt::wrap180(standalone.roll - baselineAngles.roll),
-            standalone.pitch - baselineAngles.pitch, tilt::separation(standaloneBaseline, stand)};
-        std::printf("%u,%u", seq, unsigned(frame.vibrating));
-        print(standalone);
-        print(relative);
-        print(frame.absolute);
-        print(frame.relative);
+        if (baseline.valid != kAllStages) throw std::runtime_error("Baseline did not capture every stage");
+        ++samples;
+        totalUs += elapsed;
+        if (elapsed > maxUs) maxUs = elapsed;
+        std::printf("%u", seq);
+        for (unsigned i = 0; i < StageCount; ++i) {
+          const auto stage = static_cast<Stage>(i);
+          const auto absolute = ref.usable(stage) ? ref.stages[i] : Angles{};
+          const auto relative = ref.usable(stage) ? baseline.relative(stage, absolute, ref.gravity[i]) : Angles{};
+          print(absolute);
+          print(relative);
+        }
+#ifdef REFERENCE_BUILD
+        print(ref.usable(selected) ? ref.stages[selected] : Angles{});
+        print(ref.usable(selected) ? ref.relative : Angles{});
+#else
+        print(measured.absolute);
+        print(measured.relative);
+#endif
         std::putchar('\n');
       }
     }
     lastPhase = phase;
   }
+  if (!samples) throw std::runtime_error("No post-baseline samples");
+  std::fprintf(stderr, "{\"frames\":%u,\"total_us\":%.9g,\"max_us\":%.9g}\n", samples, totalUs, maxUs);
   return 0;
 }
 } // namespace
 
-int main(int argc, char**) {
-  if (argc > 1) {
+int main(int argc, char** argv) {
+  if (argc == 2 && argv[1][0] == '-') {
+#ifndef REFERENCE_BUILD
     std::printf("{\"interval_us\":%u,\"gyro_samples\":%u,\"baseline_timeout_ms\":%u,"
-                "\"mounting\":[%d,%d,%d],\"pipeline_bytes\":%zu}\n",
-                config::kSampleIntervalUs, config::kCalibrationSamples, 15000U,
-                config::kMountingX, config::kMountingY, config::kMountingZ, sizeof(nodeimu::TowerInclination));
+                "\"mounting\":[%d,%d,%d],\"stage\":%u,\"adapter_bytes\":%zu}\n",
+                config::kSampleIntervalUs, config::kCalibrationSamples, config::kBaselineCaptureTimeoutMs,
+                config::kMountingX, config::kMountingY, config::kMountingZ,
+                unsigned(nodeimu::kProductionStage), sizeof(nodeimu::TowerInclination));
+#endif
     return 0;
   }
   try {
-    return run();
+    if (argc != 2) throw std::runtime_error("Pass the comparison stage ID");
+    const int stage = std::atoi(argv[1]);
+    if (stage < 0 || stage >= StageCount) throw std::runtime_error("Invalid comparison stage");
+    return run(static_cast<Stage>(stage));
   } catch (const std::exception& error) {
     std::fprintf(stderr, "%s\n", error.what());
     return 1;
