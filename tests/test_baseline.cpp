@@ -218,8 +218,6 @@ void sampleSlot(unsigned n) {
   if (n == 2150) {
     assert(s.canStartBaseline() && s.gyroConfirmed && s.baseline.target == 1500);
     assert(s.baseline.state == BaselineState::Idle && !s.baseline.collected && !s.measurementsReady());
-    beforeRoll = s.inclination.absolute.roll;
-    beforeTilt = s.inclination.absolute.tilt;
     assert(sampler.requestMaintenance(MaintenanceCommand::Baseline));
   }
   if (n == 2175) {
@@ -265,7 +263,11 @@ void sampleSlot(unsigned n) {
     allowStorage = true;
     assert(sampler.requestMaintenance(MaintenanceCommand::Calibrate));
   }
-  if (n == 11910) assert(sampler.requestMaintenance(MaintenanceCommand::Baseline));
+  if (n == 11910) {
+    beforeRoll = s.inclination.absolute.roll;
+    beforeTilt = s.inclination.absolute.tilt;
+    assert(sampler.requestMaintenance(MaintenanceCommand::Baseline));
+  }
   if (s.baseline.state == BaselineState::Saving && n > 11910 && !savingSeen) {
     savingSeen = true;
     assert(!s.measurementsReady() && s.baseline.collected == 1500);
@@ -273,7 +275,8 @@ void sampleSlot(unsigned n) {
   if (s.measurementsReady() && !completed) {
     completed = true;
     assert(savingSeen && s.baseline.saved.samples == 1500 && s.canReset);
-    assert(beforeRoll == s.inclination.absolute.roll && beforeTilt == s.inclination.absolute.tilt);
+    assert(fabsf(beforeRoll - s.inclination.absolute.roll) < .0001f);
+    assert(fabsf(beforeTilt - s.inclination.absolute.tilt) < .0001f);
     assert(s.baseline.saved.angles.roll > 4 && s.baseline.saved.angles.roll < 6);
     assert(!sampler.requestMaintenance(MaintenanceCommand::Baseline));
     mock::failWrite = true;

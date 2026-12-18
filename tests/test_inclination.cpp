@@ -78,6 +78,64 @@ void verifyKalmanThenAverage() {
   }
 }
 
+void verifyComplementary() {
+  nodeimu::TowerInclination fused(true), standalone(false);
+  CalibrationData cal;
+  cal.gyroConfirmed = true;
+  cal.gyroBiasDps = {.6f, -.4f, .2f};
+  KalmanFilter reference(config::kStandaloneGravityKalman);
+  MovingAverageFilter mean;
+  int64_t timeUs = 0;
+  float roll = 0;
+  constexpr float kRadians = .01745329252f;
+  constexpr float kRateDps = 8;
+  for (unsigned n = 1; n <= 25; ++n) {
+    const auto elapsed = n % 2 ? 13000 : 27000;
+    timeUs += elapsed;
+    auto input = sample(n, 0, 0, {kRateDps, 0, 0});
+    input.timeUs = timeUs;
+    input.gyroDps.x += cal.gyroBiasDps.x;
+    input.gyroDps.y += cal.gyroBiasDps.y;
+    input.gyroDps.z += cal.gyroBiasDps.z;
+    if (n > 1) {
+      const float predicted = (roll + kRateDps * elapsed * 1e-6f) * kRadians;
+      roll = atan2f(config::kComplementaryAlpha * sinf(predicted),
+                    config::kComplementaryAlpha * cosf(predicted) + 1 - config::kComplementaryAlpha) / kRadians;
+    }
+    const auto expected = tilt::fromGravity(mean.update(reference.update(
+        tilt::gravityVector({roll, 0, NAN}), elapsed / static_cast<float>(config::kSampleIntervalUs))));
+    const auto actual = fused.update(input, cal);
+    const auto control = standalone.update(input, cal);
+    if (mean.ready()) {
+      near(actual.absolute.roll, expected.roll, .0001f);
+      near(actual.absolute.tilt, expected.tilt, .0001f);
+      near(control.absolute.roll, 0);
+    }
+  }
+
+  fused.interrupt();
+  auto compensated = [&](unsigned n, Vec3 rate) {
+    auto input = sample(n, 0, 0, rate);
+    input.gyroDps.x += cal.gyroBiasDps.x;
+    input.gyroDps.y += cal.gyroBiasDps.y;
+    input.gyroDps.z += cal.gyroBiasDps.z;
+    return input;
+  };
+  for (unsigned n = 1; n <= 10; ++n) {
+    const auto estimated = fused.update(compensated(n, {.2f, 0, 0}), cal);
+    if (estimated.valid()) near(estimated.absolute.tilt, 0);
+  }
+  auto missing = compensated(11, {});
+  missing.status = SampleStatus::I2cError;
+  assert(!fused.update(missing, cal).valid());
+  near(fused.update(compensated(12, {180, 0, 0}), cal).absolute.tilt, 0);
+  auto saturated = compensated(13, {180, 0, 0});
+  saturated.status = SampleStatus::GyroSaturated;
+  near(fused.update(saturated, cal).absolute.tilt, 0);
+  cal.gyroConfirmed = false;
+  near(fused.update(compensated(14, {180, 0, 0}), cal).absolute.tilt, 0);
+}
+
 void verifyInvalidAndGaps() {
   nodeimu::TowerInclination node;
   CalibrationData cal;
@@ -184,7 +242,8 @@ void verifySpatialTiltAndProtocol() {
 
 int main() {
   verifyKalmanThenAverage();
+  verifyComplementary();
   verifyInvalidAndGaps();
   verifySpatialTiltAndProtocol();
-  std::puts("Kalman then vector average, window recovery, wrapping and LoRa v1 spatial tilt passed");
+  std::puts("Complementary with measured dt, standalone, window recovery and LoRa v1 spatial tilt passed");
 }

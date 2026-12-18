@@ -23,6 +23,7 @@ inline bool hasDirection(Vec3 v) {
   const float norm2 = v.x * v.x + v.y * v.y + v.z * v.z;
   return norm2 > 0.5f && norm2 < 1.5f;
 }
+Vec3 rotateGravity(Vec3 gravity, Vec3 bodyRateDps, float seconds);
 Vec3 blendDirections(Vec3 from, Vec3 to, float weight);
 
 } // namespace tilt

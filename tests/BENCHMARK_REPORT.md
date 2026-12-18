@@ -63,3 +63,27 @@ Host tests also exercise the 1,500-sample capture with 50 Hz sampling, the ±180
 ## Spatial Tilt Z regression
 
 The three-axis replay covered 92,220 frames per configuration. Across the shared scenarios, all absolute orientation, acquisition recovery and response metrics match the previous dashboard benchmark. The Node now exposes the existing absolute spatial tilt on Z. Host tests cover biaxial tilt, pure rotation about vertical, the ±90° pitch singularity, LoRa packet validity and compatibility with older baseline records.
+
+## Complementary Filter comparison
+
+The production adapter and the Kalman-only control received the same raw frames, measured intervals and six-face accelerometer coefficients. The synthetic model generates reference poses separately from sensor noise and calibration. Pitch is scored in the same signed convention used on the OLED, Dashboard and LoRa v1. Errors across the ±180° boundary use the shortest angular difference.
+
+```sh
+python tests/benchmark_node.py --seed 302055 --out filter-302055.json
+python tests/benchmark_node.py --seed 302056 --out filter-302056.json
+python tests/benchmark_node.py --seed 302057 --out filter-302057.json
+```
+
+The initial replay used upstream α = 0.98 after gyro confirmation on every eligible frame. In seed `302055`, spatial-tilt RMSE during the thermal ramp rose from 0.02328° to 0.19455°. The production adapter uses the same estimator during rotation above 0.50°/s, with the accelerometer-only observation near stationarity. After a missing interval it reseeds from the next valid gravity vector. Dynamic acceleration retains the existing validity policy. The Complementary output carries temporal correlation into Kalman, so the two stages were evaluated together for lag and bias. Both paths share the same Kalman Q/R and the same Moving Average.
+
+Each seed contains 65 static posture estimates for each angle. Both paths reached all three targets on these estimates in all three seeds. Seed `302055` results in degrees:
+
+| Angle | MAE | RMSE | Max absolute |
+|---|---:|---:|---:|
+| Roll X | 0.00426 | 0.00564 | 0.01823 |
+| Pitch Y | 0.00507 | 0.00608 | 0.01487 |
+| Spatial Tilt Z | 0.00522 | 0.00697 | 0.01797 |
+
+The same seed's shared valid 50 Hz samples show the limits of the result. Static per-sample MAE is 0.01117°, 0.01074° and 0.01132° for X/Y/Z, respectively, and all three maxima exceed 0.030°. The simulated vibration and thermal runs give identical errors with both paths and exceed some targets. In the dynamic run, Pitch Y RMSE changed from 0.24287° to 0.23820°, Spatial Tilt Z from 0.08837° to 0.08315°, and Roll X from 0.16276° to 0.17018°. Roll RMSE also rose in seed `302056` and fell in seed `302057`. The clean step reached 10% in 0.14 s with Complementary and 0.16 s with the control. Both settled within 2% at 0.64 s.
+
+The synthetic fault and outage runs retained the same valid output counts and recovery metrics. Both paths use fixed storage and one Kalman and Moving Average instance. Timing from the host replay includes OS scheduling and does not establish ESP32 jitter or accuracy on the mounted sensor.

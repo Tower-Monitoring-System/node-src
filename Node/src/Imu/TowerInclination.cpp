@@ -15,6 +15,7 @@ Inclination TowerInclination::update(const imu::Sample& sample, const imu::Calib
   if (!imu::hasAcceleration(sample.status)) {
     if (sample.status == imu::SampleStatus::I2cError || sample.status == imu::SampleStatus::NotReady)
       return out;
+    complementary_.reset();
     average_.reset();
     if (sample.status == imu::SampleStatus::Saturated) out.state = InclinationState::InvalidAcceleration;
     return out;
@@ -24,6 +25,7 @@ Inclination TowerInclination::update(const imu::Sample& sample, const imu::Calib
   const int64_t elapsed = haveSample ? sample.timeUs - lastSampleUs_ : config::kSampleIntervalUs;
   const uint32_t slots = sample.sequence - lastSequence_;
   if (haveSample && (elapsed <= 0 || slots == 0)) {
+    complementary_.reset();
     average_.reset();
     out.state = InclinationState::Gap;
     return out;
@@ -33,15 +35,16 @@ Inclination TowerInclination::update(const imu::Sample& sample, const imu::Calib
                         elapsed <= kMaxRecoverySlots * config::kSampleIntervalUs;
   lastSampleUs_ = sample.timeUs;
   lastSequence_ = sample.sequence;
-  updateGravity(sample, calibration.accel, gap, briefGap, out);
+  updateGravity(sample, calibration, elapsed, gap, briefGap, out);
   return out;
 }
 
-void TowerInclination::updateGravity(const imu::Sample& sample, const imu::AccelCalibration& calibration,
-                                    bool gap, bool briefGap, Inclination& out) {
-  const Vec3 a = kMounting.apply(calibration.apply(sample.accelerationG));
+void TowerInclination::updateGravity(const imu::Sample& sample, const imu::CalibrationData& calibration,
+                                    int64_t elapsed, bool gap, bool briefGap, Inclination& out) {
+  const Vec3 a = kMounting.apply(calibration.accel.apply(sample.accelerationG));
   const float norm = imu::magnitude(a);
   if (!isfinite(norm) || fabsf(norm - 1.0f) > config::kGravityToleranceG) {
+    complementary_.reset();
     average_.reset();
     out.state = isfinite(norm) ? InclinationState::Dynamic : InclinationState::InvalidAcceleration;
     return;
@@ -69,7 +72,28 @@ void TowerInclination::updateGravity(const imu::Sample& sample, const imu::Accel
   // Count elapsed periods from the last accepted gravity observation, including short gaps.
   const float periods = lastGravityUs_ >= 0
       ? (sample.timeUs - lastGravityUs_) / static_cast<float>(config::kSampleIntervalUs) : 1.0f;
-  const Vec3 filtered = kalman_.update(gravity, periods);
+  Vec3 observation = gravity;
+  if (useComplementary_) {
+    if (gap) complementary_.reset();
+    if (calibration.gyroConfirmed && sample.status == imu::SampleStatus::Valid) {
+      const auto& bias = calibration.gyroBiasDps;
+      const auto& raw = sample.gyroDps;
+      const Vec3 rate{raw.x - bias.x, raw.y - bias.y, raw.z - bias.z};
+      constexpr float minRate = config::kComplementaryMinRateDps;
+      const float speed2 = rate.x * rate.x + rate.y * rate.y + rate.z * rate.z;
+      // Near stationarity, bypass the gyro to avoid integrating residual bias ahead of Kalman.
+      if (isfinite(speed2) && speed2 > minRate * minRate) {
+        const Vec3 fused = complementary_.update(gravity, kMounting.apply(rate), gap ? 0.0f : elapsed * 1e-6f);
+        if (tilt::hasDirection(fused)) observation = fused;
+        else complementary_.reset();
+      } else {
+        complementary_.reset();
+      }
+    } else {
+      complementary_.reset();
+    }
+  }
+  const Vec3 filtered = kalman_.update(observation, periods);
   lastGravityUs_ = sample.timeUs;
   if (!tilt::hasDirection(filtered)) {
     average_.reset();
@@ -97,6 +121,7 @@ void TowerInclination::updateGravity(const imu::Sample& sample, const imu::Accel
 }
 
 void TowerInclination::interrupt() {
+  complementary_.reset();
   kalman_.reset();
   average_.reset();
   lastSampleUs_ = lastGravityUs_ = -1;

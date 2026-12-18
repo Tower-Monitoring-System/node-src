@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 IMU = ROOT / "Node/src/Imu"
 LORA = ROOT / "Node/src/LoRa"
 TESTS = ROOT / "tests"
-DSP = ("KalmanFilter", "MovingAverageFilter", "SensorCalibration", "SignalStatistics", "TiltCalculator")
+DSP = ("ComplementaryFilter", "KalmanFilter", "MovingAverageFilter", "SensorCalibration", "SignalStatistics", "TiltCalculator")
 
 
 def build(cxx, directory, name, sources, imu=IMU):

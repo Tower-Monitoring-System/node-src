@@ -1,4 +1,4 @@
-"""Compare recovery and six-face calibration on identical synthetic inputs."""
+"""Compare Node orientation pipelines on identical synthetic inputs."""
 import argparse
 from collections import Counter, defaultdict
 import csv
@@ -16,7 +16,6 @@ from run_tests import IMU, ROOT, TESTS, build, pipeline_sources
 LABEL = "SIMULATED — NOT EXPERIMENTAL TOPCON GM-55 DATA"
 REFERENCE_REVISION = "32a1d6a45f3e95bae4abb4e0786056368b80b769"
 AXES = ("roll", "pitch", "spatial_tilt")
-BUILDS = ("before", "after_legacy", "after")
 SCENARIOS = {"ideal": 5, "static": 5, "dynamic": 1, "clean_step": 1, "temperature": 1,
              "vibration": 1, "full_range": 1, "faults": 1, "outage": 1}
 
@@ -40,8 +39,7 @@ def fixtures(config, fixture, profile, scenario, seed):
         yield row
 
 
-def execute(executable, env, packet, legacy):
-    flags = ["--legacy"] if legacy else []
+def execute(executable, env, packet, flags):
     run = subprocess.run([executable, *flags], input=packet, text=True, capture_output=True, env=env)
     if run.returncode:
         raise RuntimeError(f"{executable.name} {' '.join(flags)} exited {run.returncode}: {run.stderr.strip()}")
@@ -63,8 +61,8 @@ def assess_recovery(bursts, rows):
             pending.clear()
             continue
         if missing:
-            pending = {name: [missing, 0] for name in BUILDS}
-            for name in BUILDS:
+            pending = {name: [missing, 0] for name in outputs}
+            for name in outputs:
                 bursts[name][missing]["bursts"] += 1
             missing = 0
         for name in tuple(pending):
@@ -97,40 +95,49 @@ def summarize(runs):
 
 
 def benchmark(options, fixture, report, revision):
-    previous = options.before_repo.resolve()
-    before_imu = previous / "Node/src/Imu"
-    before_sources = [p for p in sorted(before_imu.rglob("*.cpp"))
-                      if p.name not in ("CalibrationStore.cpp", "MPU6050Driver.cpp", "MpuSampler.cpp")]
+    compare_filters = options.before_repo is None
     profile = fixture.Profile()
     accumulators = defaultdict(lambda: [report.Stats() for _ in AXES])
     performance, response, coverage, recovery = {}, {}, {}, {}
     total_timings = defaultdict(list)
 
     def collect(scenario, version, resolution, target, estimate):
-        for stat, error, ref in zip(accumulators[scenario, version, resolution],
-                                    report.errors(target, estimate), target):
+        errors = report.errors(target, estimate)
+        if compare_filters and math.isfinite(errors[1]):
+            errors = (errors[0], fixture.wrap(errors[1]), errors[2])
+        for stat, error, ref in zip(accumulators[scenario, version, resolution], errors, target):
             stat.add(error, ref)
 
     with tempfile.TemporaryDirectory(prefix="node-orientation-benchmark-") as temp:
         directory = Path(temp)
         after, env = build(options.cxx, directory, "with_average", [TESTS / "benchmark.cpp", *pipeline_sources()])
-        before, _ = build(options.cxx, directory, "prior",
-                          ["-DBEFORE_BUILD", TESTS / "benchmark.cpp", *before_sources], before_imu)
         config = json.loads(subprocess.check_output([after, "--describe"], env=env))
-        previous_config = json.loads(subprocess.check_output([before, "--describe"], env=env))
-        for key in ("interval_us", "gyro_samples", "mounting"):
-            if config[key] != previous_config[key]:
-                raise ValueError(f"Pre-refactor and production firmware differ for {key}")
+        if compare_filters:
+            selected = {name: (after, [f"--{name}"]) for name in ("standalone", "complementary")}
+            calibrations = dict.fromkeys(selected, "six_face_matrix")
+            node = config
+        else:
+            before_imu = options.before_repo.resolve() / "Node/src/Imu"
+            before_sources = [p for p in sorted(before_imu.rglob("*.cpp"))
+                              if p.name not in ("CalibrationStore.cpp", "MPU6050Driver.cpp", "MpuSampler.cpp")]
+            before, _ = build(options.cxx, directory, "prior",
+                              ["-DBEFORE_BUILD", TESTS / "benchmark.cpp", *before_sources], before_imu)
+            previous_config = json.loads(subprocess.check_output([before, "--describe"], env=env))
+            for key in ("interval_us", "gyro_samples", "mounting"):
+                if config[key] != previous_config[key]:
+                    raise ValueError(f"Pre-refactor and production firmware differ for {key}")
+            selected = {"before": (before, ["--legacy"]), "after_legacy": (after, ["--legacy"]), "after": (after, [])}
+            calibrations = {"before": "diagonal", "after_legacy": "diagonal", "after": "six_face_matrix"}
+            node = {"before": previous_config, "after": config}
 
         # Retain the upstream fixture's 16 s preparation and seeded measurement stream.
         # Its phase eight is ordinary orientation input to both executables.
         fixture_config = config | {"baseline_timeout_ms": 15000}
         for scenario, repetitions in SCENARIOS.items():
-            selected = {"before": (before, True), "after_legacy": (after, True), "after": (after, False)}
-            timings = {name: [] for name in BUILDS}
+            timings = {name: [] for name in selected}
             bursts = {name: defaultdict(lambda: dict.fromkeys((
                 "bursts", "recovered_before_next_burst", "immediate", "max_healthy_slots_lost"), 0))
-                for name in BUILDS}
+                for name in selected}
             pose_responses = {}
             status_counts = Counter()
             for rep in range(1, repetitions + 1):
@@ -138,8 +145,8 @@ def benchmark(options, fixture, report, revision):
                 packet = "".join(" ".join(map(str, (row.runner_phase, row.sequence, row.time_us,
                                                     fixture.STATUS[row.status], *row.raw))) + "\n" for row in rows)
                 streams = []
-                for name, (executable, legacy) in selected.items():
-                    stream, timing = execute(executable, env, packet, legacy)
+                for name, (executable, flags) in selected.items():
+                    stream, timing = execute(executable, env, packet, flags)
                     streams.append(stream)
                     timings[name].append(timing)
                 grouped, traces, start = defaultdict(list), defaultdict(list), None
@@ -155,7 +162,12 @@ def benchmark(options, fixture, report, revision):
                         start = row.time_us
                     time = (row.time_us - start) * 1e-6
                     target = fixture.angles(row.reference)
-                    outputs = {name: tuple(map(float, result[1:])) for name, result in zip(BUILDS, results)}
+                    if compare_filters:
+                        roll, pitch, tilt = target
+                        _, _, z = fixture.gravity(row.reference)
+                        pitch_y = -pitch if z >= 0 else math.copysign(180 - abs(pitch), -pitch if pitch else -1)
+                        target = (roll, pitch_y, tilt)
+                    outputs = {name: tuple(map(float, result[1:])) for name, result in zip(selected, results)}
                     if scenario in ("faults", "outage"):
                         recovery_rows.append((row.sequence, row.status, outputs))
                     common_axes = tuple(all(math.isfinite(values[axis]) for values in outputs.values())
@@ -172,7 +184,8 @@ def benchmark(options, fixture, report, revision):
                 for (label, _), pairs in grouped.items():
                     n = math.ceil(.8 * len(pairs))
                     representative = [
-                        tuple(report.representative([pair[i][axis] for pair in pairs], axis == 0, n if i else 1)
+                        tuple(report.representative([pair[i][axis] for pair in pairs],
+                                                    axis == 0 or (compare_filters and axis == 1), n if i else 1)
                               for axis in range(3)) for i in range(2)
                     ]
                     collect(scenario, label, "pairs", *representative)
@@ -199,8 +212,7 @@ def benchmark(options, fixture, report, revision):
                 for axis in results.values())
         metrics.setdefault(scenario, {}).setdefault(label, {})[resolution] = result
     return {"provenance": LABEL, "seed": options.seed, "reference_revision": revision,
-            "node": {"before": previous_config, "after": config}, "repetitions": SCENARIOS,
-            "calibration": {"before": "diagonal", "after_legacy": "diagonal", "after": "six_face_matrix"},
+            "node": node, "repetitions": SCENARIOS, "calibration": calibrations,
             "profile": vars(profile), "targets_deg": report.TARGETS, "absolute": metrics,
             "input_status": coverage,
             "recovery": recovery, "response": response, "host_performance": performance,
@@ -212,12 +224,14 @@ def main():
     parser.add_argument("--cxx", default=os.environ.get("CXX", "g++"))
     parser.add_argument("--seed", type=int, default=302055)
     parser.add_argument("--reference-repo", type=Path, default=ROOT.parent / "read-value-mpu6050-sensor")
-    parser.add_argument("--before-repo", type=Path, required=True, help="Node source snapshot at 069b83b")
+    parser.add_argument("--before-repo", type=Path, help="Run the historical calibration comparison against Node at 069b83b")
     parser.add_argument("--out", type=Path, default=Path("node-imu-benchmark.json"))
     options = parser.parse_args()
     fixture = options.reference_repo / "benchmarks/topcon"
-    if not (fixture / "simulation.py").is_file() or not (options.before_repo / "Node/src/Imu/TowerInclination.cpp").is_file():
-        parser.error("Specify the local reference and the pre-refactor Node source")
+    if not (fixture / "simulation.py").is_file():
+        parser.error("Specify the local benchmark reference checkout")
+    if options.before_repo and not (options.before_repo / "Node/src/Imu/TowerInclination.cpp").is_file():
+        parser.error("Specify the pre-refactor Node source for the historical comparison")
     sys.path.insert(0, str(fixture.resolve()))
     import report
     import simulation

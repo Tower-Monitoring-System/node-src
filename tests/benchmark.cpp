@@ -35,8 +35,14 @@ AccelCalibration fitAccelerometer(const double (&sums)[6][3], const unsigned (&c
   return {{bias[0], bias[1], bias[2]}, {scale[0], scale[1], scale[2]}};
 }
 
-int run(bool legacy) {
+int run(bool legacy, bool complementary, bool compareFilters) {
+#ifdef BEFORE_BUILD
+  (void)complementary;
+  (void)compareFilters;
   nodeimu::TowerInclination pipeline;
+#else
+  nodeimu::TowerInclination pipeline(complementary);
+#endif
   SensorCalibration calibration;
   double faceSum[6][3]{};
   unsigned faceCount[6]{}, lastPhase = 0, samples = 0;
@@ -76,8 +82,12 @@ int run(bool legacy) {
       ++samples;
       totalUs += elapsed;
       if (elapsed > maxUs) maxUs = elapsed;
-      std::printf("%u,%.9g,%.9g,%.9g\n", seq, measured.absolute.roll, measured.absolute.pitch,
-                  measured.absolute.tilt);
+#ifdef BEFORE_BUILD
+      const float pitch = measured.absolute.pitch;
+#else
+      const float pitch = compareFilters ? nodeimu::legacyPitch(measured) : measured.absolute.pitch;
+#endif
+      std::printf("%u,%.9g,%.9g,%.9g\n", seq, measured.absolute.roll, pitch, measured.absolute.tilt);
     }
     lastPhase = phase;
   }
@@ -96,8 +106,10 @@ int main(int argc, char** argv) {
   }
   try {
     const bool legacy = argc == 2 && std::strcmp(argv[1], "--legacy") == 0;
-    if (argc != 1 && !legacy) throw std::runtime_error("Unexpected benchmark arguments");
-    return run(legacy);
+    const bool complementary = argc == 2 && std::strcmp(argv[1], "--complementary") == 0;
+    const bool compareFilters = complementary || (argc == 2 && std::strcmp(argv[1], "--standalone") == 0);
+    if (argc != 1 && !legacy && !compareFilters) throw std::runtime_error("Unexpected benchmark arguments");
+    return run(legacy, complementary, compareFilters);
   } catch (const std::exception& error) {
     std::fprintf(stderr, "%s\n", error.what());
     return 1;
