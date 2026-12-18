@@ -9,7 +9,7 @@ constexpr int64_t kSnapshotMaxAgeUs = 100000;
 
 bool sameAccelerometer(const imu::AccelCalibration& a, const imu::AccelCalibration& b) {
   return a.offsetG.x == b.offsetG.x && a.offsetG.y == b.offsetG.y && a.offsetG.z == b.offsetG.z &&
-         a.scale.x == b.scale.x && a.scale.y == b.scale.y && a.scale.z == b.scale.z;
+         a.scale.x == b.scale.x && a.scale.y == b.scale.y && a.scale.z == b.scale.z && a.crossAxis == b.crossAxis;
 }
 } // namespace
 

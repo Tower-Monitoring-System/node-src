@@ -83,6 +83,19 @@ void release(unsigned n) {
     assert(active->takeMountReading(mount) && mount.sample.status == imu::SampleStatus::NotReady);
     assert(isnan(mount.absolute.tilt));
   }
+  if (n == 24) {
+    assert(frame.inclination.valid());
+    Wire.available = false;
+  }
+  if (n >= 25 && n <= 27) {
+    assert(fresh && frame.connected && frame.sampleStatus == imu::SampleStatus::I2cError);
+    assert(!frame.inclination.valid() && isnan(frame.inclination.absolute.roll));
+    if (n == 27) Wire.available = true;
+  }
+  if (n == 28) {
+    assert(fresh && frame.connected && frame.inclination.valid());
+    assert(fabsf(frame.inclination.absolute.roll - 5) < .02f);
+  }
   if (n == 2300) {
     assert(frame.gyroConfirmed && fabsf(frame.inclination.yawDegrees) < .01f);
     const auto& bytes = mock::nvs.at("imu-cal/coefficients");
@@ -95,7 +108,10 @@ void release(unsigned n) {
     assert(frame.timeUs == int64_t(n - 1) * 20000);
     mock::clockMs += 45;
   }
-  if (n == 2821) assert(fresh && frame.skippedSlots == 2 && !frame.inclination.valid());
+  if (n == 2821) {
+    assert(fresh && frame.skippedSlots == 2 && frame.inclination.valid());
+    assert(fabsf(frame.inclination.absolute.roll - 7) < .02f);
+  }
   if (n == 2840) Wire.available = false;
   if (n == 2844) {
     assert(fresh && !frame.connected && !frame.inclination.valid());

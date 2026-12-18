@@ -4,10 +4,18 @@
 
 namespace imu {
 
+struct CrossAxisCorrection {
+  float xy = 0, xz = 0, yx = 0, yz = 0, zx = 0, zy = 0;
+  bool empty() const;
+  bool operator==(const CrossAxisCorrection& other) const;
+};
+
 struct AccelCalibration {
   Vec3 offsetG;
   Vec3 scale{1, 1, 1};
+  CrossAxisCorrection crossAxis{};
 
+  static bool fromSixFaces(const Vec3 (&faces)[6], AccelCalibration& result);
   bool valid() const;
   Vec3 apply(Vec3 raw) const;
 };

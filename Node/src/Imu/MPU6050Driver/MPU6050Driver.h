@@ -30,8 +30,8 @@ class MPU6050Driver {
   bool configureRegisters();
   bool writeReg(uint8_t reg, uint8_t value);
   bool readRegs(uint8_t reg, uint8_t* data, size_t length, bool countError = true);
-  void retry(int64_t nowUs);
-  SampleStatus acquire(Sample& sample);
+  void retry(int64_t notBeforeUs);
+  SampleStatus acquire(Sample& sample, bool checkConfig);
 
   TwoWire& wire_;
   const BusConfig config_;

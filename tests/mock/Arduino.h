@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cmath>
+#include <string>
 #include "freertos/task.h"
 
 using std::isfinite;
@@ -14,6 +15,8 @@ constexpr uint8_t ADC_0db = 0, ADC_11db = 3;
 namespace mock {
 inline uint8_t pinLevel[40]{};
 inline uint32_t adcMilliVolts[40]{};
+inline std::string serialInput, serialOutput;
+inline size_t serialCursor = 0;
 }
 
 inline void pinMode(uint8_t, uint8_t) {}
@@ -30,10 +33,13 @@ class HardwareSerial {
  public:
   explicit HardwareSerial(int) {}
   void begin(unsigned) {}
-  int available() const { return 0; }
-  int read() const { return -1; }
+  int available() const { return int(mock::serialInput.size() - mock::serialCursor); }
+  int read() const { return available() ? mock::serialInput[mock::serialCursor++] : -1; }
   int availableForWrite() const { return 128; }
-  size_t write(const uint8_t*, size_t size) { return size; }
+  size_t write(const uint8_t* data, size_t size) {
+    mock::serialOutput.append(reinterpret_cast<const char*>(data), size);
+    return size;
+  }
   template <typename... Args>
   void printf(const char*, Args...) {}
   template <typename... Args>

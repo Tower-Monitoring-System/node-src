@@ -1,4 +1,5 @@
 #include "../Node/src/Sensors/Tower_Sensors.h"
+#include "../Node/src/Imu/SensorCalibration/CalibrationStore.h"
 #include <cassert>
 #include <cstdio>
 
@@ -72,6 +73,13 @@ void onRelease(unsigned slot) {
     mpuWire.available = false;
   }
   if (slot == 650) mpuWire.available = true;
+  if (slot == 745) mock::serialInput += "IMU MOUNT ON\n";
+  if (slot == 750) mock::serialInput += "IMU ACC6 1 0 0\n";
+  if (slot == 755) {
+    mock::serialInput += "IMU ACC6 1.000000 0.002000 0.000000 -1.000000 -0.002000 0.000000 "
+                         "0.000000 1.000000 0.000000 0.000000 -1.000000 0.000000 "
+                         "0.000000 0.000000 1.000000 0.000000 0.000000 -1.000000\n";
+  }
 
   loop();
   const auto& data = towerSensors.data();
@@ -97,7 +105,20 @@ void onRelease(unsigned slot) {
     assert(digitalRead(OVERHEAT_RELAY_PIN) == HIGH);
   }
   if (slot == 740) assert(data.orientationValid && fabsf(test::display.x - 5) < .02f);
+  if (slot == 754) {
+    imu::CalibrationData stored;
+    assert(!imu::readCalibration(stored));
+    char expected[24];
+    const auto sensorX = sinf(2 * .017453293f);
+    const float rawX = roundf(sensorX * 16384) / 16384;
+    std::snprintf(expected, sizeof(expected), "A[g] r=%.6f/", rawX);
+    assert(mock::serialOutput.find(expected) != std::string::npos);
+  }
   if (slot == 780) {
+    imu::CalibrationData stored;
+    assert(imu::readCalibration(stored) && stored.accelConfirmed);
+    assert(fabsf(stored.accel.crossAxis.yx + .002f) < 1e-6f);
+    assert(mock::serialOutput.find(" mat=1\n") != std::string::npos);
     assert(!test::display.awake);
     throw mock::EndSimulation{};
   }
@@ -120,6 +141,6 @@ int main() {
     mock::samplingTask(mock::context);
     assert(false);
   } catch (const mock::EndSimulation&) {
-    std::puts("Node loop: OLED button and sleep, live angles, LM35, battery and overtemperature relay passed");
+    std::puts("Node loop: mounting trace, ACC6 parsing, OLED, ADC and overtemperature relay passed");
   }
 }

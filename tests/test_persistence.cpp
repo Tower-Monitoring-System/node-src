@@ -3,6 +3,22 @@
 #include <cassert>
 #include <cstdio>
 
+namespace {
+imu::Vec3 sensorReading(imu::Vec3 v) {
+  return {.021f + .98f * v.x + .012f * v.y - .004f * v.z,
+          -.018f - .013f * v.x + 1.02f * v.y + .009f * v.z,
+          .027f + .007f * v.x - .006f * v.y + 1.01f * v.z};
+}
+
+void verifyCorrection(const imu::AccelCalibration& calibration) {
+  const imu::Vec3 reference{.3f, -.4f, .8660254f};
+  const auto corrected = calibration.apply(sensorReading(reference));
+  assert(fabsf(reference.x - corrected.x) < 1e-6f);
+  assert(fabsf(reference.y - corrected.y) < 1e-6f);
+  assert(fabsf(reference.z - corrected.z) < 1e-6f);
+}
+} // namespace
+
 int main() {
   using namespace imu;
   CalibrationData expected;
@@ -20,6 +36,7 @@ int main() {
   assert(boot.data().accel.offsetG.x == expected.accel.offsetG.x &&
          boot.data().accel.scale.z == expected.accel.scale.z);
   auto& coefficients = mock::nvs.at("imu-cal/coefficients");
+  assert(coefficients.size() == 52 && coefficients[0] == 1 && restored.accel.crossAxis.empty());
   coefficients[0] ^= 1;
   assert(!readCalibration(restored));
   coefficients[0] ^= 1;
@@ -35,5 +52,37 @@ int main() {
   mock::failWrite = false;
   assert(writeCalibration(updated));
   assert(readCalibration(restored) && restored.accel.offsetG.y == updated.accel.offsetG.y);
-  std::puts("Calibration CRC, write deduplication, restart restore and failed write rollback passed");
+  Vec3 faces[] = {sensorReading({1, 0, 0}), sensorReading({-1, 0, 0}),
+                sensorReading({0, 1, 0}), sensorReading({0, -1, 0}),
+                sensorReading({0, 0, 1}), sensorReading({0, 0, -1})};
+  assert(AccelCalibration::fromSixFaces(faces, updated.accel));
+  assert(!updated.accel.crossAxis.empty());
+  verifyCorrection(updated.accel);
+  const auto matrix = updated.accel;
+  const auto faceX = faces[0];
+  faces[0] = faces[1];
+  faces[1] = faceX;
+  assert(!AccelCalibration::fromSixFaces(faces, updated.accel));
+  faces[0].x = NAN;
+  assert(!AccelCalibration::fromSixFaces(faces, updated.accel));
+  assert(updated.accel.crossAxis == matrix.crossAxis);
+
+  assert(writeCalibration(updated));
+  assert(coefficients.size() == 76 && coefficients[0] == 2);
+  const auto matrixWrites = mock::nvsWrites;
+  assert(writeCalibration(updated) && mock::nvsWrites == matrixWrites);
+  assert(readCalibration(restored) && boot.load(restored));
+  assert(boot.data().accelConfirmed && !boot.data().gyroConfirmed);
+  verifyCorrection(boot.data().accel);
+  assert(boot.forStorage().gyroConfirmed && restored.gyroBiasDps.x == expected.gyroBiasDps.x);
+  coefficients[48] ^= 1;
+  assert(!readCalibration(restored));
+  coefficients[48] ^= 1;
+  mock::failWrite = true;
+  assert(!writeCalibration(expected));
+  assert(readCalibration(restored) && restored.accel.crossAxis == matrix.crossAxis);
+  mock::failWrite = false;
+  assert(writeCalibration(expected) && coefficients.size() == 52);
+  assert(readCalibration(restored) && restored.accel.crossAxis.empty());
+  std::puts("Six-face cross-axis correction, legacy/matrix NVS, CRC and failed write rollback passed");
 }

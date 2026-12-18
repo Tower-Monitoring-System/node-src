@@ -6,13 +6,13 @@ The ESP32 WROOM reads the direct MPU6050 registers on IÂ²C1 at **GPIO18/19**, 
 
 The production path is **DLPF → sensor calibration → axis mapping → Kalman Standalone → 10-sample vector Moving Average → absolute orientation → LoRa**. The accelerometer vector is normalized before Kalman, then the mean of the Kalman gravity vectors is normalized before calculating roll, pitch and spatial tilt. Kalman uses the reference unit-gravity tangent conversion of Q = 0.001 and R = 0.03.
 
-The fixed-size window needs 10 consecutive usable observations. Missing, rejected or discontinuous measurements restart the window. A trustworthy sample at the end of a gap can seed its refill. A gap beyond 55 ms reinitializes the Kalman estimate when gravity returns. Per-axis LoRa validity still applies to the published angles.
+The fixed-size window starts with 10 usable observations. After a short transport gap, a fresh sample can resume a full window if it arrives within 100 ms of the last observation and its gravity direction agrees within 1°. Failed slots remain unavailable. A larger change or longer gap refills the window. The driver can recover a running sensor after up to three failed polls by checking its configuration in the returning read. Persistent errors or a reset sensor trigger reinitialization. Per-axis LoRa validity applies to the published angles.
 
 Google Apps Script manages the structural baseline, relative inclination, thresholds, statistics and alarms.
 
 ### Calibration and NVS
 
-Use a 115200 baud Serial Monitor with newline termination.
+Use a 115200 baud Serial Monitor with newline termination. The [six-face matrix procedure](docs/MPU6050_MOUNTING.md#fit-the-six-face-accelerometer-matrix) adds cross-axis correction after measuring all three raw axes on each face.
 
 - `IMU STATUS` reports sensor freshness, accelerometer and gyro confirmation, the inclination state, calibration storage status and missed slots.
 - `IMU ACC bx by bz sx sy sz` saves offsets (g) and scale coefficients measured for this MPU6050 in a six-face fixture in Sensor axes. At boot the Node validates and loads the compatible `imu-cal/coefficients` record. Until a valid accelerometer record is present, the provisional output uses identity correction and reports `uncalibrated`.
@@ -34,6 +34,6 @@ python tests/run_tests.py
 python tests/benchmark_node.py --reference-repo ../read-value-mpu6050-sensor --before-repo /path/to/node-src-before
 ```
 
-The benchmark takes a checkout or source archive of the preceding Node firmware at `7627f4a` and the companion synthetic fixture at `32a1d6a`. A C++17 compiler is required. Specify it with `--cxx` or `CXX`. [Benchmark procedure and results](tests/BENCHMARK_REPORT.md)
+The benchmark takes a checkout or source archive of the preceding Node firmware at `069b83b` and the companion synthetic fixture at `32a1d6a`. A C++17 compiler is required. Specify it with `--cxx` or `CXX`. [Benchmark procedure and results](tests/BENCHMARK_REPORT.md)
 
 The Kalman implementation and sensor calibration were imported from `read-value-mpu6050-sensor` revision `32a1d6a`. The upstream license is in [LICENSE.reference-imu](Node/src/Imu/LICENSE.reference-imu).

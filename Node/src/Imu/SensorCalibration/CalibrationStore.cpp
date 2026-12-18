@@ -1,23 +1,37 @@
 #include "CalibrationStore.h"
 #include <Preferences.h>
 #include <stddef.h>
+#include <string.h>
 
 namespace imu {
 namespace {
 
 constexpr char kNamespace[] = "imu-cal", kKey[] = "coefficients";
-constexpr uint32_t kVersion = 1, kAccelFlag = 1, kGyroFlag = 2;
+constexpr uint32_t kDiagonalVersion = 1, kMatrixVersion = 2, kAccelFlag = 1, kGyroFlag = 2;
 
-struct Record {
+struct Coefficients {
   uint32_t version, flags;
   Vec3 offsetG, scale, gyroBiasDps;
   float gyroBiasTemperatureC;
+};
+
+struct DiagonalRecord {
+  Coefficients data;
   uint32_t checksum;
 };
 
-static_assert(sizeof(Record) == 52 && offsetof(Record, checksum) == 48,
-              "Unexpected NVS record layout");
+struct MatrixRecord {
+  Coefficients data;
+  CrossAxisCorrection crossAxis;
+  uint32_t checksum;
+};
 
+static_assert(sizeof(DiagonalRecord) == 52 && offsetof(DiagonalRecord, checksum) == 48,
+              "Unexpected legacy NVS record layout");
+static_assert(sizeof(MatrixRecord) == 76 && offsetof(MatrixRecord, checksum) == 72,
+              "Unexpected matrix NVS record layout");
+
+template <typename Record>
 uint32_t crc(const Record& record) {
   const auto* bytes = reinterpret_cast<const uint8_t*>(&record);
   uint32_t value = 0xffffffffu;
@@ -30,33 +44,65 @@ uint32_t crc(const Record& record) {
   return ~value;
 }
 
+template <typename Record>
+bool readRecord(Preferences& prefs, Record& record, uint32_t version) {
+  return prefs.getBytes(kKey, &record, sizeof(record)) == sizeof(record) &&
+         record.data.version == version && !(record.data.flags & ~(kAccelFlag | kGyroFlag)) &&
+         record.checksum == crc(record);
+}
+
+template <typename Record>
+bool saveRecord(Preferences& prefs, Record record) {
+  record.checksum = crc(record);
+  Record previous{};
+  if (prefs.getBytesLength(kKey) == sizeof(previous) &&
+      prefs.getBytes(kKey, &previous, sizeof(previous)) == sizeof(previous) &&
+      memcmp(&record, &previous, sizeof(record)) == 0) return true;
+  return prefs.putBytes(kKey, &record, sizeof(record)) == sizeof(record);
+}
+
 } // namespace
 
 bool readCalibration(CalibrationData& data) {
   Preferences prefs;
   if (!prefs.begin(kNamespace, true)) return false;
-  Record record{};
-  if (prefs.getBytesLength(kKey) != sizeof(record) ||
-      prefs.getBytes(kKey, &record, sizeof(record)) != sizeof(record) ||
-      record.version != kVersion || record.flags & ~(kAccelFlag | kGyroFlag) ||
-      record.checksum != crc(record)) return false;
-  data = {{record.offsetG, record.scale}, record.gyroBiasDps,
-          bool(record.flags & kAccelFlag), bool(record.flags & kGyroFlag), record.gyroBiasTemperatureC};
+
+  Coefficients stored;
+  CrossAxisCorrection crossAxis;
+  const auto size = prefs.getBytesLength(kKey);
+  if (size == sizeof(DiagonalRecord)) {
+    DiagonalRecord record{};
+    if (!readRecord(prefs, record, kDiagonalVersion)) return false;
+    stored = record.data;
+  } else if (size == sizeof(MatrixRecord)) {
+    MatrixRecord record{};
+    if (!readRecord(prefs, record, kMatrixVersion)) return false;
+    stored = record.data;
+    crossAxis = record.crossAxis;
+  } else {
+    return false;
+  }
+
+  const AccelCalibration accel{stored.offsetG, stored.scale, crossAxis};
+  const bool accelConfirmed = stored.flags & kAccelFlag;
+  if (accelConfirmed && !accel.valid()) return false;
+  data = {accel, stored.gyroBiasDps, accelConfirmed, bool(stored.flags & kGyroFlag),
+          stored.gyroBiasTemperatureC};
   return true;
 }
 
 bool writeCalibration(const CalibrationData& data) {
-  Record record{kVersion, (data.accelConfirmed ? kAccelFlag : 0u) |
-                               (data.gyroConfirmed ? kGyroFlag : 0u),
-                data.accel.offsetG, data.accel.scale, data.gyroBiasDps, data.gyroBiasTemperatureC, 0};
-  record.checksum = crc(record);
+  if (data.accelConfirmed && !data.accel.valid()) return false;
+  const bool matrix = data.accelConfirmed && !data.accel.crossAxis.empty();
+  const Coefficients record{matrix ? kMatrixVersion : kDiagonalVersion,
+                            (data.accelConfirmed ? kAccelFlag : 0u) | (data.gyroConfirmed ? kGyroFlag : 0u),
+                            data.accel.offsetG, data.accel.scale, data.gyroBiasDps, data.gyroBiasTemperatureC};
   Preferences prefs;
   if (!prefs.begin(kNamespace)) return false;
-  Record previous{};
-  if (prefs.getBytesLength(kKey) == sizeof(previous) &&
-      prefs.getBytes(kKey, &previous, sizeof(previous)) == sizeof(previous) &&
-      previous.checksum == record.checksum && crc(previous) == record.checksum) return true;
-  return prefs.putBytes(kKey, &record, sizeof(record)) == sizeof(record);
+
+  // One record per profile keeps coefficients and CRC in the same NVS write.
+  if (matrix) return saveRecord(prefs, MatrixRecord{record, data.accel.crossAxis, 0});
+  return saveRecord(prefs, DiagonalRecord{record, 0});
 }
 
 } // namespace imu

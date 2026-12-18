@@ -26,6 +26,7 @@ class TowerInclination {
  private:
   imu::KalmanFilter kalman_{config::kStandaloneGravityKalman};
   imu::MovingAverageFilter average_;
+  imu::Vec3 lastPublishedGravity_;
   int64_t lastSampleUs_ = -1, lastGravityUs_ = -1;
   uint32_t lastSequence_ = 0;
 
@@ -33,7 +34,8 @@ class TowerInclination {
   int64_t lastGyroUs_ = -1;
   bool gyroContinuous_ = false;
 
-  void updateGravity(const imu::Sample& sample, const imu::AccelCalibration& calibration, Inclination& out);
+  void updateGravity(const imu::Sample& sample, const imu::AccelCalibration& calibration,
+                     bool gap, bool briefGap, Inclination& out);
   float updateYaw(const imu::Sample& sample, const imu::CalibrationData& calibration,
                   imu::Vec3 gravity, bool gap);
 };

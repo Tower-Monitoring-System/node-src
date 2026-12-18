@@ -1,4 +1,4 @@
-"""Compare the previous standalone and the production vector average on identical synthetic inputs."""
+"""Compare recovery and six-face calibration on identical synthetic inputs."""
 import argparse
 from collections import Counter, defaultdict
 import csv
@@ -16,8 +16,9 @@ from run_tests import IMU, ROOT, TESTS, build, pipeline_sources
 LABEL = "SIMULATED — NOT EXPERIMENTAL TOPCON GM-55 DATA"
 REFERENCE_REVISION = "32a1d6a45f3e95bae4abb4e0786056368b80b769"
 AXES = ("roll", "pitch", "spatial_tilt")
+BUILDS = ("before", "after_legacy", "after")
 SCENARIOS = {"ideal": 5, "static": 5, "dynamic": 1, "clean_step": 1, "temperature": 1,
-             "vibration": 1, "full_range": 1, "faults": 1, "yaw": 1}
+             "vibration": 1, "full_range": 1, "faults": 1, "outage": 1, "yaw": 1}
 YAW_DPS = 15
 
 
@@ -33,17 +34,56 @@ def fixtures(config, fixture, profile, scenario, seed):
             for _ in range(session.frames(2)):
                 yield session.row("event", "yaw", "known_yaw", pose, rate, reference=pose)
         return
-    source = "static" if scenario == "faults" else scenario
+    source = "static" if scenario in ("faults", "outage") else scenario
+    slots = Counter()
     for row in fixture.simulate(config, profile, source, seed, 0, custom=()):
-        if scenario == "faults" and row.phase == "measure" and row.sequence % 31 < 3:
-            yield replace(row, status="i2c_error", raw=(math.nan,) * 6 + (row.raw[-1],))
-        else:
-            yield row
+        if row.phase == "measure":
+            slot = slots[row.posture]
+            slots[row.posture] += 1
+            periodic_fault = scenario == "faults" and row.sequence % 31 < 3
+            outage = scenario == "outage" and (slot == 12 or 36 <= slot < 39 or 60 <= slot < 72)
+            if periodic_fault or outage:
+                row = replace(row, status="i2c_error", raw=(math.nan,) * 6 + (row.raw[-1],))
+        yield row
 
 
-def execute(executable, env, packet):
-    run = subprocess.run([executable], input=packet, text=True, capture_output=True, env=env, check=True)
+def execute(executable, env, packet, legacy):
+    flags = ["--legacy"] if legacy else []
+    run = subprocess.run([executable, *flags], input=packet, text=True, capture_output=True, env=env)
+    if run.returncode:
+        raise RuntimeError(f"{executable.name} {' '.join(flags)} exited {run.returncode}: {run.stderr.strip()}")
     return csv.reader(run.stdout.splitlines()), json.loads(run.stderr)
+
+
+def assess_recovery(bursts, rows):
+    """Count unpublishable healthy reads between an input burst and the next finite spatial tilt."""
+    previous = None
+    missing = 0
+    pending = {}
+    for sequence, status, outputs in rows:
+        if previous is not None and sequence != previous + 1:
+            missing = 0
+            pending.clear()
+        previous = sequence
+        if status not in ("valid", "gyro_saturated"):
+            missing += 1
+            pending.clear()
+            continue
+        if missing:
+            pending = {name: [missing, 0] for name in BUILDS}
+            for name in BUILDS:
+                bursts[name][missing]["bursts"] += 1
+            missing = 0
+        for name in tuple(pending):
+            count, wait = pending[name]
+            if math.isfinite(outputs[name][2]):
+                tally = bursts[name][count]
+                tally["recovered_before_next_burst"] += 1
+                tally["immediate"] += wait == 0
+                tally["max_healthy_slots_lost"] = max(tally["max_healthy_slots_lost"], wait)
+                del pending[name]
+            else:
+                pending[name][1] += 1
 
 
 def checked_upstream(reference):
@@ -71,7 +111,7 @@ def benchmark(options, fixture, report, revision):
     profile = fixture.Profile()
     accumulators = defaultdict(lambda: [report.Stats() for _ in AXES])
     yaw_stats = defaultdict(report.Stats)
-    performance, response, coverage = {}, {}, {}
+    performance, response, coverage, recovery = {}, {}, {}, {}
     total_timings = defaultdict(list)
 
     def collect(scenario, version, resolution, target, estimate):
@@ -82,7 +122,7 @@ def benchmark(options, fixture, report, revision):
     with tempfile.TemporaryDirectory(prefix="node-orientation-benchmark-") as temp:
         directory = Path(temp)
         after, env = build(options.cxx, directory, "with_average", [TESTS / "benchmark.cpp", *pipeline_sources()])
-        before, _ = build(options.cxx, directory, "standalone",
+        before, _ = build(options.cxx, directory, "prior",
                           ["-DBEFORE_BUILD", TESTS / "benchmark.cpp", *before_sources], before_imu)
         config = json.loads(subprocess.check_output([after, "--describe"], env=env))
         previous_config = json.loads(subprocess.check_output([before, "--describe"], env=env))
@@ -94,22 +134,28 @@ def benchmark(options, fixture, report, revision):
         # Its phase eight is ordinary orientation input to both executables.
         fixture_config = config | {"baseline_timeout_ms": 15000}
         for scenario, repetitions in SCENARIOS.items():
-            timings = {"before": [], "after": []}
+            selected = {"before": (before, True), "after_legacy": (after, True), "after": (after, False)}
+            timings = {name: [] for name in BUILDS}
+            bursts = {name: defaultdict(lambda: dict.fromkeys((
+                "bursts", "recovered_before_next_burst", "immediate", "max_healthy_slots_lost"), 0))
+                for name in BUILDS}
             pose_responses = {}
             status_counts = Counter()
             for rep in range(1, repetitions + 1):
                 rows = list(fixtures(fixture_config, fixture, profile, scenario, f"{options.seed}:{scenario}:{rep}"))
                 packet = "".join(" ".join(map(str, (row.runner_phase, row.sequence, row.time_us,
                                                     fixture.STATUS[row.status], *row.raw))) + "\n" for row in rows)
-                older, before_timing = execute(before, env, packet)
-                newer, after_timing = execute(after, env, packet)
-                timings["before"].append(before_timing)
-                timings["after"].append(after_timing)
+                streams = []
+                for name, (executable, legacy) in selected.items():
+                    stream, timing = execute(executable, env, packet, legacy)
+                    streams.append(stream)
+                    timings[name].append(timing)
                 grouped, traces, start = defaultdict(list), defaultdict(list), None
+                recovery_rows = []
                 orientation_rows = (row for row in rows if row.runner_phase >= 8)
-                for row, old, new in zip(orientation_rows, older, newer, strict=True):
-                    if any(len(fields) != 5 or row.sequence != int(fields[0]) for fields in (old, new)):
-                        raise ValueError("Output does not match to the common input")
+                for row, *results in zip(orientation_rows, *streams, strict=True):
+                    if any(len(fields) != 5 or row.sequence != int(fields[0]) for fields in results):
+                        raise ValueError("Output does not match the common input")
                     if row.phase not in fixture.SCORED:
                         continue
                     status_counts[row.status] += 1
@@ -117,11 +163,14 @@ def benchmark(options, fixture, report, revision):
                         start = row.time_us
                     time = (row.time_us - start) * 1e-6
                     target = fixture.angles(row.reference)
-                    old_values, new_values = tuple(map(float, old[1:])), tuple(map(float, new[1:]))
-                    both = tuple(math.isfinite(a) and math.isfinite(b) for a, b in zip(old_values, new_values))
-                    for label, values in (("before", old_values), ("after", new_values)):
+                    outputs = {name: tuple(map(float, result[1:])) for name, result in zip(BUILDS, results)}
+                    if scenario in ("faults", "outage"):
+                        recovery_rows.append((row.sequence, row.status, outputs))
+                    common_axes = tuple(all(math.isfinite(values[axis]) for values in outputs.values())
+                                        for axis in range(3))
+                    for label, values in outputs.items():
                         collect(scenario, label, "samples", target, values[:3])
-                        common = tuple(v if valid else math.nan for v, valid in zip(values[:3], both[:3]))
+                        common = tuple(v if valid else math.nan for v, valid in zip(values[:3], common_axes))
                         collect(scenario, label, "common_samples", target, common)
                         if row.phase == "measure":
                             grouped[label, row.posture].append((target, values[:3]))
@@ -130,6 +179,7 @@ def benchmark(options, fixture, report, revision):
                         if scenario == "yaw":
                             expected = -YAW_DPS * (time + config["interval_us"] * 1e-6)
                             yaw_stats[label].add(fixture.wrap(values[3] - expected), expected)
+                assess_recovery(bursts, recovery_rows)
                 for (label, _), pairs in grouped.items():
                     n = math.ceil(.8 * len(pairs))
                     representative = [
@@ -140,6 +190,8 @@ def benchmark(options, fixture, report, revision):
                 for label, trace in traces.items():
                     pose_responses[label] = report.response(trace, .4, .9)
             coverage[scenario] = dict(status_counts)
+            if scenario in ("faults", "outage"):
+                recovery[scenario] = bursts
             if pose_responses:
                 response[scenario] = pose_responses
             performance[scenario] = {name: summarize(runs) for name, runs in timings.items()}
@@ -159,9 +211,10 @@ def benchmark(options, fixture, report, revision):
         metrics.setdefault(scenario, {}).setdefault(label, {})[resolution] = result
     return {"provenance": LABEL, "seed": options.seed, "reference_revision": revision,
             "node": {"before": previous_config, "after": config}, "repetitions": SCENARIOS,
+            "calibration": {"before": "diagonal", "after_legacy": "diagonal", "after": "six_face_matrix"},
             "profile": vars(profile), "targets_deg": report.TARGETS, "absolute": metrics,
             "yaw": {name: stats.result() for name, stats in yaw_stats.items()}, "input_status": coverage,
-            "response": response, "host_performance": performance,
+            "recovery": recovery, "response": response, "host_performance": performance,
             "host_performance_total": {name: summarize(runs) for name, runs in total_timings.items()}}
 
 
@@ -170,7 +223,7 @@ def main():
     parser.add_argument("--cxx", default=os.environ.get("CXX", "g++"))
     parser.add_argument("--seed", type=int, default=302055)
     parser.add_argument("--reference-repo", type=Path, default=ROOT.parent / "read-value-mpu6050-sensor")
-    parser.add_argument("--before-repo", type=Path, required=True, help="Node source snapshot at 7627f4a")
+    parser.add_argument("--before-repo", type=Path, required=True, help="Node source snapshot at 069b83b")
     parser.add_argument("--out", type=Path, default=Path("node-imu-benchmark.json"))
     options = parser.parse_args()
     fixture = options.reference_repo / "benchmarks/topcon"

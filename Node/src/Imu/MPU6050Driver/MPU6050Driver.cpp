@@ -7,7 +7,15 @@ constexpr uint8_t kPower1 = 0x6b, kPower2 = 0x6c, kWhoAmI = 0x75;
 constexpr uint8_t kSampleDivider = 0x19, kConfig = 0x1a, kGyroConfig = 0x1b;
 constexpr uint8_t kAccelConfig = 0x1c, kInterruptEnable = 0x38, kInterruptStatus = 0x3a;
 constexpr uint8_t kDataReady = 1;
+constexpr unsigned kFrameSize = 15, kRecoveryBurstSize = kInterruptStatus - kSampleDivider + kFrameSize;
+constexpr uint8_t kVerifyFailureLimit = 3, kRunFailureLimit = 4;
 constexpr int64_t kResetWaitUs = 100000, kWakeWaitUs = 50000;
+
+uint8_t sampleDivider(uint8_t dlpf) { return dlpf ? 9 : 79; }
+
+bool acquisitionConfigMatches(const uint8_t* cfg, uint8_t dlpf) {
+  return cfg[0] == sampleDivider(dlpf) && cfg[1] == dlpf && cfg[2] == 0 && cfg[3] == 0;
+}
 
 int16_t signedCounts(const uint8_t* p) {
   const int32_t value = (uint16_t(p[0]) << 8) | p[1];
@@ -81,12 +89,11 @@ bool MPU6050Driver::probe() {
 bool MPU6050Driver::configureRegisters() {
   // A faster sensor ODR leaves phase margin between its independent clock and
   // the 50 Hz host poll. Each acquired frame still has to assert data-ready.
-  const uint8_t divider = dlpf_ ? 9 : 79;
   uint8_t cfg[4], power[2], interrupt;
-  return writeReg(kSampleDivider, divider) && writeReg(kConfig, dlpf_) &&
+  return writeReg(kSampleDivider, sampleDivider(dlpf_)) && writeReg(kConfig, dlpf_) &&
          writeReg(kGyroConfig, 0) && writeReg(kAccelConfig, 0) &&
          writeReg(kInterruptEnable, kDataReady) && readRegs(kSampleDivider, cfg, sizeof(cfg)) &&
-         cfg[0] == divider && cfg[1] == dlpf_ && cfg[2] == 0 && cfg[3] == 0 &&
+         acquisitionConfigMatches(cfg, dlpf_) &&
          readRegs(kPower1, power, sizeof(power)) && power[0] == 1 && power[1] == 0 &&
          readRegs(kInterruptEnable, &interrupt, 1) && interrupt == kDataReady;
 }
@@ -94,21 +101,29 @@ bool MPU6050Driver::configureRegisters() {
 void MPU6050Driver::reconfigure(uint8_t dlpf) {
   if (dlpf > 6) return;
   dlpf_ = dlpf;
-  state_ = State::Probe;
+  retry(0);
+}
+
+void MPU6050Driver::retry(int64_t notBeforeUs) {
   connected_ = false;
+  state_ = State::Probe;
   consecutiveFailures_ = 0;
-  nextActionUs_ = 0;
+  nextActionUs_ = notBeforeUs;
 }
 
-void MPU6050Driver::retry(int64_t nowUs) {
-  connected_ = false;
-  state_ = State::Probe;
-  nextActionUs_ = nowUs + config_.retryUs;
-}
-
-SampleStatus MPU6050Driver::acquire(Sample& sample) {
-  uint8_t frame[15];
-  if (!readRegs(kInterruptStatus, frame, sizeof(frame))) return SampleStatus::I2cError;
+SampleStatus MPU6050Driver::acquire(Sample& sample, bool checkConfig) {
+  // Verify the resumed frame in one transfer so a second timeout cannot delay this slot.
+  // A slower diagnostic bus checks INT_ENABLE alone to keep the burst within the same timeout.
+  const bool checkFullConfig = checkConfig && clockHz_ >= 200000;
+  const uint8_t firstRegister = checkFullConfig ? kSampleDivider : checkConfig ? kInterruptEnable : kInterruptStatus;
+  const unsigned statusOffset = kInterruptStatus - firstRegister;
+  uint8_t burst[kRecoveryBurstSize];
+  if (!readRegs(firstRegister, burst, statusOffset + kFrameSize)) return SampleStatus::I2cError;
+  if (checkConfig && (burst[kInterruptEnable - firstRegister] != kDataReady ||
+                      (checkFullConfig && !acquisitionConfigMatches(burst, dlpf_)))) {
+    return SampleStatus::Starting;
+  }
+  const uint8_t* frame = burst + statusOffset;
   if (!(frame[0] & kDataReady)) return SampleStatus::NotReady;
   for (size_t i = 0; i < 7; ++i) sample.counts[i] = signedCounts(frame + 1 + i * 2);
   const int16_t* v = sample.counts;
@@ -134,7 +149,7 @@ Sample MPU6050Driver::read(int64_t nowUs, uint32_t sequence) {
   switch (state_) {
     case State::Probe:
       if (!probe() || !writeReg(kPower1, 0x80)) {
-        retry(nowUs);
+        retry(nowUs + config_.retryUs);
         return sample;
       }
       state_ = State::ResetWait;
@@ -142,7 +157,7 @@ Sample MPU6050Driver::read(int64_t nowUs, uint32_t sequence) {
       break;
     case State::ResetWait:
       if (!writeReg(kPower1, 1) || !writeReg(kPower2, 0)) {
-        retry(nowUs);
+        retry(nowUs + config_.retryUs);
         return sample;
       }
       state_ = State::WakeWait;
@@ -150,24 +165,27 @@ Sample MPU6050Driver::read(int64_t nowUs, uint32_t sequence) {
       break;
     case State::WakeWait:
       if (!configureRegisters()) {
-        retry(nowUs);
+        retry(nowUs + config_.retryUs);
         return sample;
       }
       state_ = State::VerifyData;
       nextActionUs_ = nowUs + 20000;
       break;
     case State::VerifyData:
-    case State::Run:
-      sample.status = acquire(sample);
+    case State::Run: {
+      const bool established = state_ == State::Run;
+      sample.status = acquire(sample, established && consecutiveFailures_ != 0);
       if (hasAcceleration(sample.status) || sample.status == SampleStatus::Saturated) {
         state_ = State::Run;
         connected_ = true;
         consecutiveFailures_ = 0;
-      } else if (++consecutiveFailures_ >= 3) {
-        consecutiveFailures_ = 0;
-        retry(nowUs);
+      } else if (sample.status == SampleStatus::Starting ||
+                 ++consecutiveFailures_ >= (established ? kRunFailureLimit : kVerifyFailureLimit)) {
+        // Give a previously running device one prompt probe. Failed probes still back off.
+        retry(established ? nowUs : nowUs + config_.retryUs);
       }
       return sample;
+    }
   }
   sample.status = SampleStatus::Starting;
   return sample;

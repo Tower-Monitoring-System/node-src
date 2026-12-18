@@ -8,20 +8,79 @@ bool bounded(Vec3 v, float limit) {
   return finite(v) && fabsf(v.x) <= limit && fabsf(v.y) <= limit && fabsf(v.z) <= limit;
 }
 
+Vec3 subtract(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+
+Vec3 midpoint(Vec3 a, Vec3 b) {
+  return {(a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, (a.z + b.z) * 0.5f};
+}
+
+Vec3 cross(Vec3 a, Vec3 b) {
+  return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+
+Vec3 scaled(Vec3 v, float factor) { return {v.x * factor, v.y * factor, v.z * factor}; }
+
 bool scaleValid(float v) {
   return isfinite(v) && v >= 0.8f && v <= 1.2f;
 }
 
 } // namespace
 
+bool CrossAxisCorrection::operator==(const CrossAxisCorrection& other) const {
+  return xy == other.xy && xz == other.xz && yx == other.yx &&
+         yz == other.yz && zx == other.zx && zy == other.zy;
+}
+
+bool CrossAxisCorrection::empty() const { return *this == CrossAxisCorrection{}; }
+
+bool AccelCalibration::fromSixFaces(const Vec3 (&faces)[6], AccelCalibration& result) {
+  constexpr float kMaxCenterDisagreementG = 0.02f;
+  for (const auto face : faces) {
+    if (!finite(face)) return false;
+  }
+  const Vec3 centers[] = {midpoint(faces[0], faces[1]), midpoint(faces[2], faces[3]),
+                          midpoint(faces[4], faces[5])};
+  const Vec3 offset{(centers[0].x + centers[1].x + centers[2].x) / 3,
+                    (centers[0].y + centers[1].y + centers[2].y) / 3,
+                    (centers[0].z + centers[1].z + centers[2].z) / 3};
+  for (const auto center : centers) {
+    if (magnitude(subtract(center, offset)) > kMaxCenterDisagreementG) return false;
+  }
+
+  // Opposite faces measure the columns of the gravity-to-sensor response
+  // independently of the offset. Invert those columns to correct later readings.
+  const Vec3 x = scaled(subtract(faces[0], faces[1]), 0.5f);
+  const Vec3 y = scaled(subtract(faces[2], faces[3]), 0.5f);
+  const Vec3 z = scaled(subtract(faces[4], faces[5]), 0.5f);
+  const Vec3 yz = cross(y, z);
+  const float det = x.x * yz.x + x.y * yz.y + x.z * yz.z;
+  if (!isfinite(det) || det < 0.5f) return false;
+
+  const float invDet = 1.0f / det;
+  const Vec3 rowX = scaled(yz, invDet);
+  const Vec3 rowY = scaled(cross(z, x), invDet);
+  const Vec3 rowZ = scaled(cross(x, y), invDet);
+  const AccelCalibration candidate{offset, {rowX.x, rowY.y, rowZ.z},
+      {rowX.y, rowX.z, rowY.x, rowY.z, rowZ.x, rowZ.y}};
+  if (!candidate.valid()) return false;
+  result = candidate;
+  return true;
+}
+
 bool AccelCalibration::valid() const {
+  constexpr float kMaxCrossAxis = 0.15f;
   return bounded(offsetG, 0.35f) && scaleValid(scale.x) && scaleValid(scale.y) &&
-         scaleValid(scale.z);
+         scaleValid(scale.z) && bounded({crossAxis.xy, crossAxis.xz, crossAxis.yx}, kMaxCrossAxis) &&
+         bounded({crossAxis.yz, crossAxis.zx, crossAxis.zy}, kMaxCrossAxis);
 }
 
 Vec3 AccelCalibration::apply(Vec3 v) const {
-  return {(v.x - offsetG.x) * scale.x, (v.y - offsetG.y) * scale.y,
-          (v.z - offsetG.z) * scale.z};
+  const auto delta = subtract(v, offsetG);
+  const Vec3 diagonal{delta.x * scale.x, delta.y * scale.y, delta.z * scale.z};
+  if (crossAxis.empty()) return diagonal;
+  return {diagonal.x + crossAxis.xy * delta.y + crossAxis.xz * delta.z,
+          diagonal.y + crossAxis.yx * delta.x + crossAxis.yz * delta.z,
+          diagonal.z + crossAxis.zx * delta.x + crossAxis.zy * delta.y};
 }
 
 bool SensorCalibration::load(const CalibrationData& calibration) {

@@ -1,78 +1,55 @@
-# MPU6050 production pipeline benchmark
+# MPU6050 six-face calibration and I²C recovery benchmark
 
 **SIMULATED — NOT EXPERIMENTAL TOPCON GM-55 DATA**
 
-The before build at `7627f4a` publishes Kalman Standalone. The new build publishes the normalized mean of 10 consecutive Kalman gravity vectors. Both use the same 50 Hz acquisition, DLPF CFG 4, mounting `(1, -2, -3)` and calibration. The Kalman source matches companion revision `32a1d6a` where Q = 0.001 and R = 0.03.
-
-## Reproduce
-
-Use a previous Node checkout or source archive and the companion synthetic fixture at `32a1d6a`.
+The comparison uses the Node at `069b83b` and the synthetic fixture from `read-value-mpu6050-sensor` revision `32a1d6a`. Three configurations consume identical raw inputs and timestamps per seed. The original Node and the updated Node with legacy calibration use diagonal coefficients. The updated Node with matrix calibration uses all components of the same six independent calibration-face means.
 
 ~~~sh
-python tests/benchmark_node.py --reference-repo ../read-value-mpu6050-sensor --before-repo /path/to/node-src-before
+python tests/benchmark_node.py --reference-repo ../read-value-mpu6050-sensor --before-repo /path/to/node-src-at-069b83b
+python tests/benchmark_node.py --reference-repo ../read-value-mpu6050-sensor --before-repo /path/to/node-src-at-069b83b --seed 302056 --out heldout.json
 ~~~
 
-The two builds receive the same seeded raw sensor streams and timestamps. The fixture preparation is preserved and treated as ordinary absolute orientation input. The JSON includes per-scenario and common-valid-sample statistics.
+Each comparison includes 93,120 orientation-update frames per configuration. The matrix is derived from calibration fixtures. The scored postures, vibration, thermal drift and fault streams are evaluated separately. Kalman Q/R, the 10-sample Moving Average, DLPF CFG 4 and the installed axis mapping are unchanged. On the physical unit, the matrix path becomes active after entering the measured six-face means with `IMU ACC6`.
 
-## Absolute angle accuracy and stability
+## Absolute-angle accuracy
 
-Seed `302055`, 65 static posture pairs per axis. Values are in degrees. SD and peak-to-peak describe error against simulated truth.
+Seed `302055` and 65 static posture pairs per axis. All measurements are in degrees.
 
-| Axis | Version | MAE | RMSE | Max absolute | SD | Peak-to-peak |
-|---|---|---:|---:|---:|---:|---:|
-| Roll | Before | 0.03305 | 0.03341 | 0.04345 | 0.00492 | 0.02494 |
-| Roll | After | 0.03299 | 0.03334 | 0.04296 | 0.00488 | 0.02372 |
-| Pitch | Before | 0.00442 | 0.00557 | 0.01815 | 0.00554 | 0.02652 |
-| Pitch | After | 0.00433 | 0.00541 | 0.01741 | 0.00536 | 0.02553 |
-| Spatial tilt | Before | 0.02163 | 0.02519 | 0.04240 | 0.02494 | 0.08206 |
-| Spatial tilt | After | 0.02138 | 0.02484 | 0.04276 | 0.02464 | 0.08137 |
+| Angle | Configuration | MAE | RMSE | Max absolute |
+|---|---|---:|---:|---:|
+| Roll | Original | 0.03299 | 0.03334 | 0.04296 |
+| Roll | Updated, legacy calibration | 0.03300 | 0.03335 | 0.04296 |
+| Roll | Updated, six-face matrix | 0.00426 | 0.00564 | 0.01823 |
+| Pitch | Original | 0.00433 | 0.00541 | 0.01741 |
+| Pitch | Updated, legacy calibration | 0.00439 | 0.00554 | 0.01856 |
+| Pitch | Updated, six-face matrix | 0.00507 | 0.00608 | 0.01487 |
+| Spatial tilt | Original | 0.02138 | 0.02484 | 0.04276 |
+| Spatial tilt | Updated, legacy calibration | 0.02144 | 0.02488 | 0.04276 |
+| Spatial tilt | Updated, six-face matrix | 0.00522 | 0.00697 | 0.01797 |
 
-Pitch meets the 0.010° MAE, 0.015° RMSE and 0.030° maximum-error targets in both builds. Roll and spatial tilt exceed them in both builds. All three axes meet the targets in the ideal static scenario. The synthetic profile includes cross-axis response, temperature sensitivity and sensor noise. Averaging attenuates variation, while the static roll bias remains about 0.033°. This benchmark does not isolate each modeled effect's contribution to that bias.
+With the matrix, both seeds meet the 0.010° MAE, 0.015° RMSE and 0.030° maximum absolute error targets on posture pairs for all three angles. On the second seed, roll MAE/RMSE is 0.00523°/0.00637° and spatial tilt MAE/RMSE is 0.00545°/0.00728°. In the first seed, comparing only the 6,357 valid static slots shared across configurations, matrix roll MAE/RMSE is 0.01121°/0.01395° and spatial tilt is 0.01137°/0.01390°. The per-slot MAE for those two angles still exceeds 0.010° in both seeds.
 
-| Spatial tilt scenario | Version | MAE | RMSE | Max absolute | SD | Peak-to-peak |
-|---|---|---:|---:|---:|---:|---:|
-| Vibration | Before | 0.09842 | 0.11429 | 0.22698 | 0.10812 | 0.38189 |
-| Vibration | After | 0.03572 | 0.04056 | 0.08887 | 0.02171 | 0.12623 |
-| Temperature change | Before | 0.04816 | 0.05206 | 0.11379 | 0.01990 | 0.12858 |
-| Temperature change | After | 0.04803 | 0.05081 | 0.09975 | 0.01660 | 0.10592 |
-| Noisy ramp | Before | 0.06808 | 0.14841 | 0.90936 | 0.13232 | 0.92029 |
-| Noisy ramp | After | 0.05572 | 0.09832 | 0.53597 | 0.08124 | 0.53896 |
-| Injected I²C errors | Before | 0.02702 | 0.03345 | 0.12154 | 0.03199 | 0.19040 |
-| Injected I²C errors | After | 0.02383 | 0.02864 | 0.09023 | 0.02729 | 0.13552 |
+Across the first seed's 600 vibration slots, spatial tilt RMSE improves from 0.04056° to 0.02182°. Clean-step settling stays at 0.64 s. For the noisy ramp with matrix calibration, time to 90% changes from 0.540 s to 0.601 s and the response has less overshoot. The short prescribed yaw rotation has the same error in the three configurations. LoRa v1 Z still carries gyro-relative yaw.
 
-## Response and sample availability
+## Recovery and sample availability
 
-On the clean 0.5° roll ramp, the 90% crossing moves from 0.36 s to 0.46 s and sustained ±2% settling moves from 0.54 s to 0.64 s. The 10-sample average at a 20 ms period has a nominal small-signal delay of 90 ms. Neither build sustains settling within the 5 s noisy ramp.
+The replay injects explicit I²C errors and measures the estimator from the first returned healthy frame. Hardware interaction is exercised separately in driver and sampler tests with mocked Wire.
 
-| Scenario | Scheduled slots | Missing inputs | Injected I²C errors | Spatial tilt unavailable before | Spatial tilt unavailable after |
-|---|---:|---:|---:|---:|---:|
-| Static | 6,500 | 13 | 0 | 26 | 143 |
-| Vibration | 600 | 0 | 0 | 0 | 0 |
-| Temperature change | 6,000 | 11 | 0 | 22 | 110 |
-| Noisy ramp | 250 | 1 | 0 | 2 | 10 |
-| Injected I²C errors | 1,300 | 5 | 126 | 177 | 518 |
-
-After a discontinuity the Node refills its window before publishing. Under injected I²C errors, the previous build retains 13 representative posture pairs. The new build has zero pairs meeting the 80% slot coverage criterion, so the fault accuracy table above uses individual finite samples in both builds.
-
-## Gyro-relative yaw
-
-The yaw fixture rotates at +15°/s about the world vertical for 2 s, which corresponds to −30° in the LoRa convention. Each build reports all 100 measurements. The reference is the prescribed yaw trajectory. Structural baseline-relative inclination is handled by Google Apps Script.
-
-| Build | MAE (°) | RMSE (°) | Max absolute yaw error (°) |
+| Simulated fault scenario | Original valid slots | Updated, legacy calibration | Updated, six-face matrix |
 |---|---:|---:|---:|
-| Before | 1.05e-06 | 1.55e-06 | 5.30e-06 |
-| After | 1.36e-06 | 1.74e-06 | 4.20e-06 |
+| Periodic I²C errors, seed 302055 | 782/1,300 | 1,169/1,300 | 1,169/1,300 |
+| Periodic I²C errors, seed 302056 | 793/1,300 | 1,171/1,300 | 1,171/1,300 |
+| Controlled outages, seed 302055 | 727/1,300 | 973/1,300 | 973/1,300 |
 
-## Execution time and memory
+Both updated modes resume on the first healthy slot after all one- and three-slot controlled outages in both seeds. Twelve-slot outages still require nine additional healthy slots after the first return. The firmware retains a full window only when the fresh observation is within 100 ms of the previous one and its gravity direction differs by at most 1°. Missing slots carry no angle. In the mocked driver, recovery after three failed polls verifies the acquisition configuration and reads the fresh sample in one transaction. A mismatch or a persistent fault invalidates the session and triggers a retry.
 
-ESP32 Dev Module with Arduino ESP32 Core 3.3.11 and all warnings enabled.
+## Build and hardware scope
 
-| Resource | Before | After | Saved |
-|---|---:|---:|---:|
-| Flash | 387,800 B | 380,128 B | 7,672 B |
-| Static RAM | 32,780 B | 32,012 B | 768 B |
-| Orientation object, host ABI | 1,056 B | 240 B | 816 B |
+ESP32 Dev Module, Arduino ESP32 core 3.3.11, all warnings enabled.
 
-The C++17 GCC `-O2` host runner timed each orientation update over 86,795 frames per version. Mean time moved from 1.613 µs to 0.934 µs. The largest observed host times were 196.3 µs and 137.5 µs. These are host elapsed measurements with scheduler effects. ESP32 execution time, jitter and stack high-water mark still need measurement on hardware.
+| Resource | Before | After |
+|---|---:|---:|
+| Flash | 380,128 B | 383,152 B |
+| Static RAM | 32,012 B | 32,316 B |
 
-Host tests cover signed mounting, positive and negative biaxial inclination, roll wrapping, window restart, yaw across gaps and singularities, LoRa v1 DATA and ACK parsing, 50 Hz timing, calibration NVS and I²C recovery. The Node loop also runs with mocked OLED, battery, LM35 and relay. Reception by the physical Master, yaw drift and paired TOPCON measurements still require field verification.
+Host tests cover the diagonal and matrix NVS records, failed writes and CRC, six-face validation through Serial, the I²C driver and sampler, tilt windows, yaw, LoRa v1 packet parsing and the mocked hardware loop. The timing of the resumed transaction, bias over temperature, paired TOPCON accuracy and real Master reception still require hardware measurements.

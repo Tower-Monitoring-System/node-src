@@ -1,7 +1,9 @@
 #include "Tower_Sensors.h"
 
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace {
@@ -9,10 +11,27 @@ constexpr uint32_t kMountTraceIntervalMs = 100;
 constexpr imu::tilt::Mounting kMounting{config::kMountingX, config::kMountingY, config::kMountingZ};
 
 int formatMountVector(char* line, size_t capacity, unsigned long sequence, const char* quantity,
-                      imu::Vec3 raw, imu::Vec3 calibrated, imu::Vec3 mounted) {
-  return snprintf(line, capacity, "[MOUNT %lu] %s r=%.3f/%.3f/%.3f c=%.3f/%.3f/%.3f n=%.3f/%.3f/%.3f\n",
-                  sequence, quantity, raw.x, raw.y, raw.z, calibrated.x, calibrated.y, calibrated.z,
-                  mounted.x, mounted.y, mounted.z);
+                      int precision, imu::Vec3 raw, imu::Vec3 calibrated, imu::Vec3 mounted) {
+  return snprintf(line, capacity, "[MOUNT %lu] %s r=%.*f/%.*f/%.*f c=%.*f/%.*f/%.*f n=%.*f/%.*f/%.*f\n",
+                  sequence, quantity, precision, raw.x, precision, raw.y, precision, raw.z,
+                  precision, calibrated.x, precision, calibrated.y, precision, calibrated.z,
+                  precision, mounted.x, precision, mounted.y, precision, mounted.z);
+}
+
+bool readFaceCalibration(const char* cursor, imu::AccelCalibration& coefficients) {
+  imu::Vec3 faces[6];
+  for (auto& face : faces) {
+    float* const components[] = {&face.x, &face.y, &face.z};
+    for (float* component : components) {
+      char* end;
+      *component = strtof(cursor, &end);
+      if (end == cursor || !isfinite(*component) || (*end && !isspace(static_cast<unsigned char>(*end))))
+        return false;
+      cursor = end;
+    }
+  }
+  while (isspace(static_cast<unsigned char>(*cursor))) ++cursor;
+  return *cursor == 0 && imu::AccelCalibration::fromSixFaces(faces, coefficients);
 }
 const char* commandStatus(nodeimu::CommandState state) {
   static constexpr const char* labels[] = {"idle", "saving", "saved", "storage error", "unchanged"};
@@ -186,6 +205,10 @@ void TowerSensors::handleImuCommand() {
     _mountRequestedAt = millis();
   } else if (strcmp(_imuCommand, "IMU MOUNT OFF") == 0) {
     _mountTrace = false;
+  } else if (strncmp(_imuCommand, "IMU ACC6 ", 9) == 0) {
+    imu::AccelCalibration a;
+    Serial.println(readFaceCalibration(_imuCommand + 9, a) && _mpu.requestAccelerometer(a)
+                       ? "[IMU] Six-face calibration queued" : "[IMU] Six-face samples invalid or busy");
   } else if (strncmp(_imuCommand, "IMU ACC ", 8) == 0) {
     imu::AccelCalibration a;
     char extra;
@@ -226,14 +249,14 @@ void TowerSensors::serviceMountTrace(uint32_t now) {
   int length = 0;
   switch (_mountLine) {
     case 0:
-      length = snprintf(line, sizeof(line), "[MOUNT %lu] us=%lld map=%+d/%+d/%+d st=%u ac=%u gc=%u\n",
+      length = snprintf(line, sizeof(line), "[MOUNT %lu] us=%lld map=%+d/%+d/%+d st=%u ac=%u gc=%u mat=%u\n",
                         seq, static_cast<long long>(sample.timeUs), int(kMounting.x), int(kMounting.y),
                         int(kMounting.z), unsigned(sample.status), unsigned(cal.accelConfirmed),
-                        unsigned(cal.gyroConfirmed));
+                        unsigned(cal.gyroConfirmed), unsigned(!cal.accel.crossAxis.empty()));
       break;
     case 1: {
       const auto sensor = accelValid ? cal.accel.apply(sample.accelerationG) : missing;
-      length = formatMountVector(line, sizeof(line), seq, "A[g]", registersRead ? sample.accelerationG : missing,
+      length = formatMountVector(line, sizeof(line), seq, "A[g]", 6, registersRead ? sample.accelerationG : missing,
                                  sensor, kMounting.apply(sensor));
       break;
     }
@@ -241,7 +264,7 @@ void TowerSensors::serviceMountTrace(uint32_t now) {
       const imu::Vec3 raw = registersRead ? sample.gyroDps : missing;
       const imu::Vec3 bias = cal.gyroConfirmed ? cal.gyroBiasDps : imu::Vec3{};
       const imu::Vec3 sensor = gyroValid ? imu::Vec3{raw.x - bias.x, raw.y - bias.y, raw.z - bias.z} : missing;
-      length = formatMountVector(line, sizeof(line), seq, "G[dps]", raw, sensor, kMounting.apply(sensor));
+      length = formatMountVector(line, sizeof(line), seq, "G[dps]", 3, raw, sensor, kMounting.apply(sensor));
       break;
     }
     default:

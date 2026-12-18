@@ -1,15 +1,44 @@
 #include "TowerInclination.h"
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <stdexcept>
 
 namespace {
 using namespace imu;
 
-int run() {
+AccelCalibration fitAccelerometer(const double (&sums)[6][3], const unsigned (&counts)[6], bool legacy) {
+  double means[6][3]{};
+  for (unsigned face = 0; face < 6; ++face) {
+    if (!counts[face]) throw std::runtime_error("Missing calibration face");
+    for (unsigned axis = 0; axis < 3; ++axis) means[face][axis] = sums[face][axis] / counts[face];
+  }
+#ifndef BEFORE_BUILD
+  if (!legacy) {
+    Vec3 faces[6];
+    for (unsigned face = 0; face < 6; ++face)
+      faces[face] = {float(means[face][0]), float(means[face][1]), float(means[face][2])};
+    AccelCalibration fitted;
+    if (!AccelCalibration::fromSixFaces(faces, fitted))
+      throw std::runtime_error("Six-face matrix calibration rejected");
+    return fitted;
+  }
+#else
+  if (!legacy) throw std::runtime_error("Previous firmware supports legacy calibration only");
+#endif
+  float bias[3], scale[3];
+  for (unsigned axis = 0; axis < 3; ++axis) {
+    const double plus = means[2 * axis][axis], minus = means[2 * axis + 1][axis];
+    bias[axis] = float((plus + minus) / 2);
+    scale[axis] = float(2 / (plus - minus));
+  }
+  return {{bias[0], bias[1], bias[2]}, {scale[0], scale[1], scale[2]}};
+}
+
+int run(bool legacy) {
   nodeimu::TowerInclination pipeline;
   SensorCalibration calibration;
-  double faceSum[6]{};
+  double faceSum[6][3]{};
   unsigned faceCount[6]{}, lastPhase = 0, samples = 0;
   double totalUs = 0, maxUs = 0;
   for (;;) {
@@ -28,20 +57,12 @@ int run() {
     if (phase <= 6) {
       if (sample.status == SampleStatus::Valid) {
         const float a[] = {sample.accelerationG.x, sample.accelerationG.y, sample.accelerationG.z};
-        faceSum[phase - 1] += a[(phase - 1) / 2];
+        for (unsigned axis = 0; axis < 3; ++axis) faceSum[phase - 1][axis] += a[axis];
         ++faceCount[phase - 1];
       }
     } else if (phase == 7) {
       if (lastPhase != 7) {
-        float bias[3], scale[3];
-        for (unsigned axis = 0; axis < 3; ++axis) {
-          const unsigned pos = 2 * axis, neg = pos + 1;
-          if (!faceCount[pos] || !faceCount[neg]) throw std::runtime_error("Missing calibration face");
-          const double plus = faceSum[pos] / faceCount[pos], minus = faceSum[neg] / faceCount[neg];
-          bias[axis] = float((plus + minus) / 2);
-          scale[axis] = float(2 / (plus - minus));
-        }
-        if (!calibration.setAccelerometer({{bias[0], bias[1], bias[2]}, {scale[0], scale[1], scale[2]}}))
+        if (!calibration.setAccelerometer(fitAccelerometer(faceSum, faceCount, legacy)))
           throw std::runtime_error("Accelerometer calibration rejected");
         calibration.start(now);
       }
@@ -55,12 +76,7 @@ int run() {
       ++samples;
       totalUs += elapsed;
       if (elapsed > maxUs) maxUs = elapsed;
-#ifdef BEFORE_BUILD
-      const bool valid = measured.valid;
-#else
-      const bool valid = measured.valid();
-#endif
-      const float yaw = valid ? measured.yawDegrees : NAN;
+      const float yaw = measured.valid() ? measured.yawDegrees : NAN;
       std::printf("%u,%.9g,%.9g,%.9g,%.9g", seq, measured.absolute.roll, measured.absolute.pitch,
                   measured.absolute.tilt, yaw);
       std::putchar('\n');
@@ -74,15 +90,16 @@ int run() {
 } // namespace
 
 int main(int argc, char** argv) {
-  if (argc == 2 && argv[1][0] == '-') {
+  if (argc == 2 && std::strcmp(argv[1], "--describe") == 0) {
     std::printf("{\"interval_us\":%u,\"gyro_samples\":%u,\"mounting\":[%d,%d,%d],\"adapter_bytes\":%zu}\n",
                 config::kSampleIntervalUs, config::kCalibrationSamples,
                 config::kMountingX, config::kMountingY, config::kMountingZ, sizeof(nodeimu::TowerInclination));
     return 0;
   }
   try {
-    if (argc != 1) throw std::runtime_error("Unexpected benchmark arguments");
-    return run();
+    const bool legacy = argc == 2 && std::strcmp(argv[1], "--legacy") == 0;
+    if (argc != 1 && !legacy) throw std::runtime_error("Unexpected benchmark arguments");
+    return run(legacy);
   } catch (const std::exception& error) {
     std::fprintf(stderr, "%s\n", error.what());
     return 1;

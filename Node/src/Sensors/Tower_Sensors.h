@@ -154,7 +154,7 @@ private:
   uint8_t _batteryAdcPin;
   bool _mpuReady;
   TowerSensorData _data;
-  char _imuCommand[112]{};
+  char _imuCommand[256]{};
   size_t _imuCommandLength = 0;
   bool _imuCommandOverflow = false;
   nodeimu::CommandState _lastImuCommand = nodeimu::CommandState::Idle;

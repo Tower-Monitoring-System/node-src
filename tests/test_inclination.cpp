@@ -88,18 +88,28 @@ void verifyInvalidAndGaps() {
   for (unsigned n = 11; n <= 20; ++n)
     assert(node.update(sample(n, 2, -1), cal).valid() == (n == 20));
 
-  auto i2c = sample(21);
-  i2c.status = SampleStatus::I2cError;
-  assert(node.update(i2c, cal).state == InclinationState::SensorUnavailable);
-  assert(node.update(sample(22, 3, 4), cal).state == InclinationState::Gap);
-  for (unsigned n = 23; n <= 31; ++n)
-    assert(node.update(sample(n, 3, 4), cal).valid() == (n == 31));
+  for (unsigned n = 21; n <= 23; ++n) {
+    auto i2c = sample(n);
+    i2c.status = SampleStatus::I2cError;
+    const auto missed = node.update(i2c, cal);
+    assert(missed.state == InclinationState::SensorUnavailable && isnan(missed.absolute.roll));
+  }
+  const auto recovered = node.update(sample(24, 2.2f, -1), cal);
+  assert(recovered.valid() && recovered.absolute.roll > 2.0f);
+  assert(node.update(sample(26, 2.2f, -1), cal).valid());
 
-  auto invalid = sample(32);
+  auto notReady = sample(27);
+  notReady.status = SampleStatus::NotReady;
+  assert(!node.update(notReady, cal).valid());
+  assert(node.update(sample(28, 3, 4), cal).state == InclinationState::Gap);
+  for (unsigned n = 29; n <= 37; ++n)
+    assert(node.update(sample(n, 3, 4), cal).valid() == (n == 37));
+
+  auto invalid = sample(38);
   invalid.accelerationG.y = INFINITY;
   assert(node.update(invalid, cal).state == InclinationState::InvalidAcceleration);
-  assert(node.update(sample(33, 3, 4, {}, .21f), cal).state == InclinationState::Dynamic);
-  auto saturated = sample(34);
+  assert(node.update(sample(39, 3, 4, {}, .21f), cal).state == InclinationState::Dynamic);
+  auto saturated = sample(40);
   saturated.status = SampleStatus::Saturated;
   assert(node.update(saturated, cal).state == InclinationState::InvalidAcceleration);
   assert(node.update(sample(100, -3, 4), cal).state == InclinationState::Gap);
@@ -157,7 +167,8 @@ void verifyYawAndProtocol() {
   auto missing = spinning(116, 15);
   missing.status = SampleStatus::I2cError;
   assert(isnan(node.update(missing, cal).yawDegrees));
-  for (n = 117; n < 126; ++n) assert(isnan(node.update(spinning(n, 15), cal).yawDegrees));
+  near(node.update(spinning(117, 15), cal).yawDegrees, -30);
+  for (n = 118; n < 126; ++n) assert(isfinite(node.update(spinning(n, 15), cal).yawDegrees));
   near(node.update(spinning(126, 15), cal).yawDegrees, -32.7f);
   for (n = 150; n < 159; ++n) assert(isnan(node.update(spinning(n, 0), cal).yawDegrees));
   near(node.update(spinning(159, 0), cal).yawDegrees, 0);
