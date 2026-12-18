@@ -35,8 +35,9 @@ button:disabled{opacity:.52;cursor:default}
 .chartHead{justify-content:space-between}.chartHead h2{margin:0}.chartHead select{width:auto}
 .legend label{cursor:pointer}.x{color:var(--x)}.y{color:var(--y)}.z{color:var(--z)}
 canvas{width:100%;height:clamp(185px,29vw,340px);display:block}
-#calibrate{display:inline-flex;align-items:center;justify-content:center;gap:8px}
+#calibrate,#setBase{display:inline-flex;align-items:center;justify-content:center;gap:8px}
 .spinner{width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin .75s linear infinite}
+button.primary .spinner{border-top-color:#91d8cf}
 .spinner[hidden]{display:none}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.spinner{animation:none}}
@@ -62,7 +63,9 @@ progress{width:min(100%,320px);height:12px;accent-color:var(--accent)}
     <button id="calibrate" type="button" data-action="calibrate" aria-busy="false" disabled>
       <span id="calibrateSpinner" class="spinner" aria-hidden="true" hidden></span><span id="calibrateLabel">Calibrate</span>
     </button>
-    <button id="setBase" class="primary" type="button" data-action="baseline" disabled>Set baseline</button>
+    <button id="setBase" type="button" data-action="baseline" aria-busy="false" disabled>
+      <span id="baselineSpinner" class="spinner" aria-hidden="true" hidden></span><span id="setBaseLabel">Set baseline</span>
+    </button>
     <button id="cancel" type="button" data-action="cancel" disabled>Cancel</button>
   </div>
   <p id="event" role="status" class="muted"></p>
@@ -103,7 +106,7 @@ const visibility = [true,true,true], colors = ['#087a70','#ad571c','#255a9c'];
 const decimals = 3, viewSeconds = 60;
 const format = (value) => Number.isFinite(value) ? value.toFixed(decimals) : '—';
 let cursor = 0, count = 0, lastSeq = null, lastUs = 0, transportEpoch = 0;
-let logging = true, latest = null, pendingAction = null, calibrationStartsBy = 0;
+let logging = true, latest = null, pending = null;
 
 function resetChart() { cursor = count = 0; lastSeq = null; draw(); }
 function point(s) {
@@ -163,41 +166,64 @@ function draw() {
 }
 
 function buttons() {
-  const calibrating = pendingAction === 'calibrate' || (latest?.fresh && latest.calibrating) ||
-    performance.now() < calibrationStartsBy;
+  const s = latest?.fresh ? latest : null;
+  const calibrating = Boolean(pending?.action === 'calibrate' || s?.calibrating);
+  const capturing = Boolean(pending?.action === 'baseline' || s?.baseline.active);
+  const clearing = pending?.action === 'reset' || s?.reset === 'clearing';
   $('calibrateSpinner').hidden = !calibrating;
+  $('baselineSpinner').hidden = !capturing;
   text('calibrateLabel',calibrating ? 'Calibrating…' : 'Calibrate');
-  $('calibrate').setAttribute('aria-busy',String(Boolean(calibrating)));
-  $('calibrate').disabled = Boolean(pendingAction || calibrating || !latest?.canCalibrate);
-  $('setBase').disabled = Boolean(pendingAction || calibrating || !latest?.canBaseline);
-  $('cancel').disabled = Boolean(pendingAction || !latest?.fresh ||
-    !(latest.calibrating || (latest.baseline.active && latest.baseline.state !== 'Saving')));
+  text('setBaseLabel',capturing ? 'Setting baseline…' : 'Set baseline');
+  $('calibrate').setAttribute('aria-busy',String(calibrating));
+  $('setBase').setAttribute('aria-busy',String(capturing));
+  $('calibrate').classList.toggle('primary',Boolean(s?.canCalibrate || calibrating));
+  $('setBase').classList.toggle('primary',Boolean(capturing || (s?.gyro && !s.ready)));
+  $('calibrate').disabled = Boolean(pending || calibrating || !s?.canCalibrate);
+  $('setBase').disabled = Boolean(pending || capturing || !s?.canBaseline);
+  $('cancel').disabled = Boolean(pending || clearing || !(s?.calibrating || s?.baseline.active || s?.canReset));
 }
 function render(s) {
   latest = s;
-  if (s.fresh && s.calibrating) calibrationStartsBy = 0;
+  if (pending?.timer && s.fresh && s.controlRevision !== pending.revision) clearPending(pending);
   const b = s.baseline;
+  const failed = !b.active && !b.confirmed && !['Idle','Complete','Cancelled'].includes(b.state);
+  let state = 'Press Calibrate';
+  if (!s.fresh) state = 'Measurement unavailable';
+  else if (s.reset === 'clearing') state = 'Clearing calibration…';
+  else if (s.reset === 'error') state = 'Clear failed · press Cancel to retry';
+  else if (!s.connected) state = 'MPU6050 unavailable · calibrate after reconnecting';
+  else if (s.calibrating) state = 'Calibrating gyro';
+  else if (b.active) state = b.state;
+  else if (s.ready) state = 'Ready';
+  else if (s.gyro) state = s.canBaseline ? 'Press Set baseline' : 'Waiting for stability';
+  else if (s.gyroSaveFailed) state = 'Calibration save failed · press Calibrate to retry';
+  else if (s.calibrationTimedOut) state = 'Calibration timed out · press Calibrate to retry';
+  else if (failed) state = b.state + ' · press Calibrate to retry';
+  else if (s.reset === 'cleared') state = 'Calibration cleared · press Calibrate';
+  else if (b.state === 'Cancelled' || s.calibrationCancelled) state = 'Cancelled · press Calibrate';
   text('status', !s.fresh ? 'Data stale' : s.connected ? 'MPU6050 connected' : 'MPU6050 offline');
-  const gyroPrompt = s.calibrationTimedOut ? 'Calibration timed out · press Calibrate to retry' :
-    'Press Calibrate to enable Set baseline';
-  const state = b.active ? b.state : s.calibrating ? 'Calibrating gyro' :
-    !s.gyro ? gyroPrompt : s.canBaseline ? 'Ready' : 'Waiting for stability';
-  text('state', s.connected ? state : 'Measurement unavailable');
-  $('state').classList.toggle('ready', s.canBaseline);
-  ['roll','pitch','spatialTilt'].forEach((id,i) => text(id,format(s.live[i])));
-  ['baseX','baseY','baseZ'].forEach((id,i) => text(id,format(b.angles[i])));
-  const saved = b.confirmed ? 'Confirmed · ' + b.savedSamples + ' samples' :
-    b.savedSamples ? 'Reconfirm after calibration or axis change' : 'Baseline unset';
-  text('baselineState', b.state === 'Idle' ? saved : b.state + ' · ' + saved);
+  text('state',state);
+  $('state').classList.toggle('ready', Boolean(s.fresh && s.ready));
+  const show = s.fresh && s.ready && !['calibrate','baseline','cancel','reset'].includes(pending?.action);
+  ['roll','pitch','spatialTilt'].forEach((id,i) => text(id,format(show ? s.live[i] : null)));
+  ['baseX','baseY','baseZ'].forEach((id,i) => text(id,format(show ? b.angles[i] : null)));
+  text('baselineState', show ? 'Confirmed · ' + b.savedSamples + ' samples' : b.active ? b.state : 'Baseline unset');
   $('progress').max = b.target || 1500;
-  $('progress').value = b.collected;
-  text('samples', b.collected + ' / ' + (b.target || 1500) + ' valid samples');
-  if (s.fresh && s.timeUs < lastUs) resetChart();
-  if (!s.fresh || !s.connected) transportEpoch++;
-  if (logging && s.fresh && s.connected && s.seq !== lastSeq) {
+  const collected = b.active || show ? b.collected : 0;
+  $('progress').value = collected;
+  text('samples', collected + ' / ' + (b.target || 1500) + ' valid samples');
+  if (!show || s.timeUs < lastUs) {
+    if (count) resetChart();
+  }
+  if (show && logging && s.seq !== lastSeq) {
     lastSeq = s.seq; lastUs = s.timeUs; point(s); draw();
   }
   buttons();
+}
+function clearPending(action) {
+  if (pending !== action) return;
+  clearTimeout(action.timer);
+  pending = null;
 }
 async function request(url, options) {
   const controller = new AbortController();
@@ -214,24 +240,42 @@ async function poll() {
     if (!response.ok) throw Error();
     render(response.body);
   } catch {
-    latest = null; calibrationStartsBy = 0; transportEpoch++;
-    text('status','Connection lost'); text('state','Measurement unavailable');
-    $('state').classList.remove('ready');
-    ['roll','pitch','spatialTilt'].forEach(id => text(id,'—'));
-    buttons();
+    const cached = latest;
+    if (cached) render({...cached,fresh:false,connected:false});
+    text('status','Connection lost');
+    text('state','Waiting for Node connection');
   } finally { setTimeout(poll,125); }
 }
 async function command(action) {
-  if (pendingAction) return;
-  pendingAction = action; buttons();
+  if (pending || !latest?.fresh) return;
+  if (action === 'cancel' && !latest.calibrating && !latest.baseline.active) {
+    if (!window.confirm('Clear the saved gyro calibration and baseline?')) return;
+    action = 'reset';
+  }
+  const requestState = {action, revision:latest.controlRevision, timer:0};
+  pending = requestState;
+  text('event','');
+  render(latest);
   try {
     const response = await request('/api/control?action=' + action,
       {method:'POST',headers:{'X-Monitor-Control':'1'}});
-    if (action === 'calibrate' && response.ok && !latest?.calibrating)
-      calibrationStartsBy = performance.now() + 1500;
-    text('event',response.body.message);
-  } catch { text('event','Request failed'); }
-  finally { pendingAction = null; buttons(); }
+    if (!response.ok) {
+      clearPending(requestState);
+      text('event',response.body.message);
+    } else if (latest.fresh && latest.controlRevision !== requestState.revision) {
+      clearPending(requestState);
+    } else {
+      requestState.timer = setTimeout(() => {
+        clearPending(requestState);
+        text('event','Node did not confirm the request. Check the connection and try again.');
+        render(latest);
+      },2000);
+    }
+  } catch {
+    clearPending(requestState);
+    text('event','Request failed. Check the connection and try again.');
+  }
+  render(latest);
 }
 document.querySelectorAll('[data-action]').forEach(b => {
   b.onclick = () => command(b.dataset.action);

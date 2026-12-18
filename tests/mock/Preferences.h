@@ -29,6 +29,12 @@ class Preferences {
     std::memcpy(output, mock::nvs.at(space_ + key).data(), size);
     return size;
   }
+  bool isKey(const char* key) const { return mock::nvs.count(space_ + key) != 0; }
+  bool remove(const char* key) {
+    assert(mock::nvsAllowed);
+    if (readOnly_ || mock::failWrite) return false;
+    return mock::nvs.erase(space_ + key) != 0;
+  }
   size_t putBytes(const char* key, const void* input, size_t size) {
     assert(mock::nvsAllowed);
     if (readOnly_ || mock::failWrite) return 0;

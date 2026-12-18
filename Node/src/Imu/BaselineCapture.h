@@ -39,6 +39,8 @@ class BaselineCapture {
   void restore(BaselineRecord record) { saved_ = record; }
   bool start(int64_t now, bool available = true);
   void cancel();
+  void restart();
+  void clear() { restart(); saved_ = {}; }
   void observe(const imu::Sample& sample, const Inclination& filtered,
                const imu::CalibrationData& calibration, bool enabled, bool connected,
                bool calibrating, int64_t now);

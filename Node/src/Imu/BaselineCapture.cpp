@@ -67,10 +67,19 @@ void BaselineCapture::resetStability() {
 
 void BaselineCapture::reject(BaselineState reason) {
   resetStability();
-  if (state_ >= BaselineState::WaitingStability && state_ <= BaselineState::Validating) state_ = reason;
+  if (active()) {
+    capture_ = {};
+    state_ = reason;
+  }
 }
 
 void BaselineCapture::cancel() { reject(BaselineState::Cancelled); }
+
+void BaselineCapture::restart() {
+  resetStability();
+  capture_ = {};
+  state_ = BaselineState::Idle;
+}
 
 void BaselineCapture::observe(const imu::Sample& sample, const Inclination& filtered,
                               const imu::CalibrationData& cal, bool enabled, bool connected,
@@ -179,8 +188,9 @@ bool BaselineCapture::takeWrite(uint32_t frame, BaselineRecord& record) {
 
 void BaselineCapture::finishWrite(bool written) {
   if (state_ != BaselineState::Saving) return;
-  if (written) saved_ = pending_;
-  state_ = written ? BaselineState::Complete : BaselineState::StorageError;
+  if (!written) { reject(BaselineState::StorageError); return; }
+  saved_ = pending_;
+  state_ = BaselineState::Complete;
 }
 
 BaselineView BaselineCapture::view(uint32_t frame) const {

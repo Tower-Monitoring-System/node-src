@@ -23,6 +23,11 @@ const char* stateName(nodeimu::BaselineState state) {
   return names[static_cast<unsigned>(state)];
 }
 
+const char* resetName(nodeimu::ResetState state) {
+  static constexpr const char* names[] = {"idle", "clearing", "cleared", "error"};
+  return names[static_cast<unsigned>(state)];
+}
+
 esp_err_t reply(httpd_req_t* request, const char* status, const char* json) {
   httpd_resp_set_status(request, status);
   httpd_resp_set_type(request, "application/json");
@@ -95,27 +100,34 @@ esp_err_t MaintenanceDashboard::snapshot(httpd_req_t* request) {
   auto& dashboard = *static_cast<MaintenanceDashboard*>(request->user_ctx);
   nodeimu::Snapshot s;
   const bool fresh = dashboard.sampler_.snapshot(s);
-  const bool valid = fresh && s.connected && s.inclination.valid();
+  const bool ready = fresh && s.connected && s.measurementsReady();
+  const bool valid = ready && s.inclination.valid();
   const auto& b = s.baseline;
   char x[24], y[24], z[24], bx[24], by[24], bz[24];
   number(x, valid ? s.inclination.absolute.roll : NAN);
   number(y, valid ? nodeimu::legacyPitch(s.inclination) : NAN);
   number(z, valid ? s.inclination.absolute.tilt : NAN);
-  number(bx, b.saved.angles.roll);
-  number(by, b.saved.angles.pitch);
-  number(bz, b.saved.angles.tilt);
+  number(bx, ready ? b.saved.angles.roll : NAN);
+  number(by, ready ? b.saved.angles.pitch : NAN);
+  number(bz, ready ? b.saved.angles.tilt : NAN);
   char body[720];
   const int n = snprintf(body, sizeof(body),
     "{\"fresh\":%s,\"connected\":%s,\"seq\":%lu,\"timeUs\":%lld,\"live\":[%s,%s,%s],"
+    "\"ready\":%s,\"controlRevision\":%lu,\"reset\":\"%s\",\"canReset\":%s,\"gyroSaveFailed\":%s,\"calibrationCancelled\":%s,"
     "\"calibrating\":%s,\"gyro\":%s,\"calibrationTimedOut\":%s,\"canCalibrate\":%s,\"canBaseline\":%s,"
     "\"baseline\":{\"state\":\"%s\",\"active\":%s,\"confirmed\":%s,\"savedSamples\":%lu,"
     "\"collected\":%lu,\"target\":%lu,\"angles\":[%s,%s,%s]}}",
     flag(fresh), flag(fresh && s.connected), static_cast<unsigned long>(s.sequence),
-    static_cast<long long>(s.timeUs), x, y, z, flag(s.calibrating), flag(s.gyroConfirmed),
+    static_cast<long long>(s.timeUs), x, y, z, flag(ready), static_cast<unsigned long>(s.controlRevision),
+    resetName(s.reset), flag(fresh && s.canReset), flag(s.gyroSaveFailed),
+    flag(s.calibration == imu::CalibrationState::Cancelled),
+    flag(fresh && s.calibrating), flag(fresh && s.gyroConfirmed),
     flag(s.calibration == imu::CalibrationState::Timeout), flag(fresh && s.canCalibrate),
-    flag(fresh && s.canCalibrate && b.ready), stateName(b.state),
-    flag(b.active()), flag(b.confirmed), static_cast<unsigned long>(b.saved.samples),
-    static_cast<unsigned long>(b.collected), static_cast<unsigned long>(b.target), bx, by, bz);
+    flag(fresh && s.connected && s.gyroConfirmed && !b.active() && !ready &&
+         s.command != nodeimu::CommandState::Saving && b.ready), stateName(b.state),
+    flag(fresh && b.active()), flag(ready), static_cast<unsigned long>(ready ? b.saved.samples : 0),
+    static_cast<unsigned long>(fresh && (b.active() || ready) ? b.collected : 0),
+    static_cast<unsigned long>(b.target), bx, by, bz);
   if (n < 0 || static_cast<size_t>(n) >= sizeof(body)) return reply(request, "500 Internal Server Error", "{}");
   return reply(request, "200 OK", body);
 }
@@ -134,6 +146,7 @@ esp_err_t MaintenanceDashboard::control(httpd_req_t* request) {
   if (!strcmp(action, "calibrate")) command = MaintenanceCommand::Calibrate;
   else if (!strcmp(action, "baseline")) command = MaintenanceCommand::Baseline;
   else if (!strcmp(action, "cancel")) command = MaintenanceCommand::Cancel;
+  else if (!strcmp(action, "reset")) command = MaintenanceCommand::Reset;
   else return reply(request, "400 Bad Request", "{\"message\":\"Unknown action\"}");
   auto& dashboard = *static_cast<MaintenanceDashboard*>(request->user_ctx);
   if (!dashboard.sampler_.requestMaintenance(command))

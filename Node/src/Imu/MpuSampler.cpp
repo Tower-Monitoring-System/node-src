@@ -7,6 +7,7 @@
 namespace nodeimu {
 namespace {
 constexpr int64_t kSnapshotMaxAgeUs = 100000;
+constexpr int64_t kStorageTimeoutUs = 5000000;
 
 bool sameAccelerometer(const imu::AccelCalibration& a, const imu::AccelCalibration& b) {
   return a.offsetG.x == b.offsetG.x && a.offsetG.y == b.offsetG.y && a.offsetG.z == b.offsetG.z &&
@@ -18,9 +19,8 @@ static_assert(std::is_trivially_copyable<Snapshot>::value &&
               std::is_trivially_copyable<MountReading>::value, "FreeRTOS copies snapshot bytes");
 
 bool MpuSampler::begin(int8_t sda, int8_t scl) {
-  if (driver_ || !snapshot_.begin() || !accelerometerCommands_.begin() || !calibrationWrites_.begin() ||
-      !calibrationResults_.begin() || !mountReading_.begin() || !maintenanceCommands_.begin() ||
-      !baselineWrites_.begin() || !baselineResults_.begin()) return false;
+  if (driver_ || !snapshot_.begin() || !accelerometerCommands_.begin() || !mountReading_.begin() ||
+      !maintenanceCommands_.begin() || !storageWrites_.begin() || !storageResults_.begin()) return false;
   imu::CalibrationData restored;
   if (imu::readCalibration(restored)) calibration_.load(restored);
   baselineFrame_ = baselineFrame(calibration_.data());
@@ -53,7 +53,8 @@ bool MpuSampler::takeMountReading(MountReading& result) {
 bool MpuSampler::requestAccelerometer(imu::AccelCalibration coefficients) {
   Snapshot current;
   if (snapshot_.peek(current) &&
-      (current.command == CommandState::Saving || current.calibrating || current.baseline.active()))
+      (current.command == CommandState::Saving || current.calibrating || current.baseline.active() ||
+       current.reset == ResetState::Clearing))
     return false;
   return coefficients.valid() && accelerometerCommands_.send(coefficients);
 }
@@ -61,88 +62,158 @@ bool MpuSampler::requestAccelerometer(imu::AccelCalibration coefficients) {
 bool MpuSampler::requestMaintenance(MaintenanceCommand command) {
   if (!maintenance_.load(std::memory_order_acquire)) return false;
   Snapshot current;
-  if (command != MaintenanceCommand::Cancel) {
-    if (!snapshot(current) || !current.connected || current.calibrating || current.baseline.active() ||
-        current.command == CommandState::Saving) return false;
-    if (command == MaintenanceCommand::Calibrate && !current.canCalibrate) return false;
-    if (command == MaintenanceCommand::Baseline && !current.baseline.ready) return false;
+  if (!snapshot(current)) return false;
+  const bool busy = current.calibrating || current.baseline.active();
+  switch (command) {
+    case MaintenanceCommand::Calibrate:
+      if (!current.canCalibrate) return false;
+      break;
+    case MaintenanceCommand::Baseline:
+      if (!current.connected || busy || !current.gyroConfirmed || !current.baseline.ready ||
+          current.baseline.state == BaselineState::Complete || current.command == CommandState::Saving) return false;
+      break;
+    case MaintenanceCommand::Cancel:
+      if (!busy) return false;
+      break;
+    case MaintenanceCommand::Reset:
+      if (!current.canReset || busy) return false;
+      break;
   }
   return maintenanceCommands_.send(command);
 }
 
 void MpuSampler::serviceStorage() {
-  BaselineRecord pose;
-  if (baselineWrites_.take(pose)) baselineResults_.publish(writeBaseline(pose));
-  imu::CalibrationData coefficients;
-  if (calibrationWrites_.take(coefficients)) calibrationResults_.publish(imu::writeCalibration(coefficients));
+  StorageRequest request;
+  if (!storageWrites_.take(request)) return;
+  bool saved = false;
+  switch (request.work) {
+    case Work::Baseline: saved = writeBaseline(request.baseline); break;
+    case Work::Reset: saved = clearBaseline() && imu::writeCalibration(request.calibration); break;
+    case Work::Gyro:
+    case Work::Accelerometer: saved = imu::writeCalibration(request.calibration); break;
+    case Work::None: return;
+  }
+  storageResults_.publish({request.id, saved});
 }
 
-void MpuSampler::applyStorageResult() {
-  bool saved = false;
-  if (baselineResults_.take(saved)) baseline_.finishWrite(saved);
-  if (!calibrationResults_.take(saved)) return;
-  if (pending_ == Work::Accelerometer && saved) {
-    // A failed write leaves the running coefficients and the filter state intact.
-    calibration_.load(pendingCalibration_);
-    baselineFrame_ = baselineFrame(calibration_.data());
-    inclination_.interrupt();
-    gyroDirty_ = false;
-  }
-  if (pending_ == Work::Accelerometer || !saved)
-    state_ = saved ? CommandState::Saved : CommandState::StorageError;
+void MpuSampler::startStorage(Work work, int64_t now, const BaselineRecord& record) {
+  pending_ = work;
+  storageDeadline_ = now + kStorageTimeoutUs;
+  storageWrites_.publish({++storageId_, work, pendingCalibration_, record});
+}
+
+void MpuSampler::discardStorage() {
+  StorageRequest request;
+  storageWrites_.take(request);
   pending_ = Work::None;
 }
 
-void MpuSampler::queueCalibrationWrite() {
+void MpuSampler::invalidateGyro() {
+  calibration_.cancel();
+  calibration_.load(calibration_.forStorage());
+}
+
+void MpuSampler::applyStorageResult(int64_t now) {
+  StorageResult result{};
+  // An acknowledgement from a cancelled or timed-out write cannot advance the current workflow.
+  const bool received = storageResults_.take(result) && result.id == storageId_;
+  const bool expired = pending_ != Work::Accelerometer && now >= storageDeadline_;
+  if (pending_ == Work::None || (!received && !expired)) return;
+
+  const bool saved = received && !expired && result.saved;
+  switch (pending_) {
+    case Work::Baseline:
+      baseline_.finishWrite(saved);
+      if (!saved) invalidateGyro();
+      break;
+    case Work::Gyro:
+      gyroSaveFailed_ = !saved;
+      if (!saved) invalidateGyro();
+      break;
+    case Work::Reset:
+      reset_ = saved ? ResetState::Cleared : ResetState::Error;
+      break;
+    case Work::Accelerometer:
+      if (saved) {
+        calibration_.load(pendingCalibration_);
+        baselineFrame_ = baselineFrame(calibration_.data());
+        baseline_.restart();
+        inclination_.interrupt();
+      }
+      state_ = saved ? CommandState::Saved : CommandState::StorageError;
+      break;
+    case Work::None: break;
+  }
+  discardStorage();
+}
+
+void MpuSampler::queueAccelerometerWrite(int64_t now) {
   if (pending_ != Work::None || baseline_.active() || calibration_.active()) return;
   imu::AccelCalibration requested;
-  if (accelerometerCommands_.take(requested)) {
-    const auto& cal = calibration_.data();
-    if (cal.accelConfirmed && sameAccelerometer(cal.accel, requested)) {
-      state_ = CommandState::Unchanged;
-    } else {
-      pending_ = Work::Accelerometer;
-      pendingCalibration_ = calibration_.forStorage();
-      pendingCalibration_.accel = requested;
-      pendingCalibration_.accelConfirmed = true;
-      state_ = CommandState::Saving;
-      calibrationWrites_.publish(pendingCalibration_);
-      return;
-    }
+  if (!accelerometerCommands_.take(requested)) return;
+  const auto& cal = calibration_.data();
+  if (cal.accelConfirmed && sameAccelerometer(cal.accel, requested)) {
+    state_ = CommandState::Unchanged;
+    return;
   }
-  if (gyroDirty_) {
-    pending_ = Work::Gyro;
-    gyroDirty_ = false;
-    calibrationWrites_.publish(calibration_.forStorage());
-  }
+  pendingCalibration_ = calibration_.forStorage();
+  pendingCalibration_.accel = requested;
+  pendingCalibration_.accelConfirmed = true;
+  state_ = CommandState::Saving;
+  startStorage(Work::Accelerometer, now);
 }
 
 void MpuSampler::updateMaintenance(const imu::Sample& sample, const Inclination& measured, int64_t now) {
   const bool enabled = maintenance_.load(std::memory_order_acquire);
-  if (!enabled) calibration_.cancel();
+  if (!enabled && (calibration_.active() || pending_ == Work::Gyro)) {
+    if (pending_ == Work::Gyro) discardStorage();
+    invalidateGyro();
+  }
 
   MaintenanceCommand command{};
   const bool requested = maintenanceCommands_.take(command) && enabled;
+  if (requested) ++controlRevision_;
   if (requested && command == MaintenanceCommand::Cancel) {
+    if (pending_ == Work::Gyro || pending_ == Work::Baseline) discardStorage();
     if (baseline_.active()) baseline_.cancel();
-    else if (calibration_.active()) calibration_.cancel();
+    else baseline_.restart();
+    invalidateGyro();
   }
 
-  const bool validating = baseline_.state() == BaselineState::Validating;
-  const bool calibrating = calibration_.active() || pending_ == Work::Accelerometer;
+  const bool wasActive = baseline_.active();
+  const bool calibrating = calibration_.active() || pending_ != Work::None;
   baseline_.observe(sample, measured, calibration_.data(), enabled, connected_, calibrating, now);
+  if (wasActive && !baseline_.active()) invalidateGyro();
 
-  if (requested && !baseline_.active()) {
-    if (command == MaintenanceCommand::Calibrate && connected_ && !calibrating) {
+  if (requested && !baseline_.active() && !calibrating) {
+    if (command == MaintenanceCommand::Calibrate && connected_) {
+      invalidateGyro();
+      baseline_.restart();
+      reset_ = ResetState::Idle;
+      gyroSaveFailed_ = false;
       calibration_.start(now);
-      baseline_.cancel();
     } else if (command == MaintenanceCommand::Baseline) {
-      baseline_.start(now, connected_ && !calibrating && calibration_.data().gyroConfirmed);
+      if (baseline_.state() != BaselineState::Complete &&
+          !baseline_.start(now, connected_ && calibration_.data().gyroConfirmed)) invalidateGyro();
+    } else if (command == MaintenanceCommand::Reset) {
+      calibration_.cancel();
+      pendingCalibration_ = calibration_.data();
+      pendingCalibration_.gyroConfirmed = false;
+      pendingCalibration_.gyroBiasDps = {};
+      pendingCalibration_.gyroBiasTemperatureC = NAN;
+      calibration_.load(pendingCalibration_);
+      baseline_.clear();
+      gyroSaveFailed_ = false;
+      reset_ = ResetState::Clearing;
+      startStorage(Work::Reset, now);
     }
   }
 
   BaselineRecord record;
-  if (validating && maintenance_.load(std::memory_order_acquire) && baseline_.takeWrite(baselineFrame_, record)) baselineWrites_.publish(record);
+  if (baseline_.state() == BaselineState::Validating) {
+    if (baseline_.takeWrite(baselineFrame_, record)) startStorage(Work::Baseline, now, record);
+    else invalidateGyro();
+  }
 }
 
 void MpuSampler::taskEntry(void* context) { static_cast<MpuSampler*>(context)->run(); }
@@ -164,7 +235,6 @@ void MpuSampler::run() {
     const bool mountRequested = mountRequested_.load(std::memory_order_relaxed) &&
                                 mountRequested_.exchange(false, std::memory_order_relaxed);
     const int64_t now = esp_timer_get_time();
-    applyStorageResult();
     if (!busReady_ && now >= nextBusRetry) {
       busReady_ = driver_->begin();
       nextBusRetry = now + config::kReconnectUs;
@@ -173,27 +243,36 @@ void MpuSampler::run() {
     const bool connected = driver_->connected();
     if (connected_ && !connected) {
       inclination_.interrupt();
-      calibration_.cancel();
-      const auto retained = calibration_.forStorage();
-      calibration_.load(retained);
+      if (pending_ == Work::Gyro || pending_ == Work::Baseline) discardStorage();
+      if (baseline_.active()) baseline_.cancel();
+      else baseline_.restart();
+      invalidateGyro();
     }
     connected_ = connected;
+    applyStorageResult(now);
     const auto& cal = calibration_.data();
     const auto measured = inclination_.update(sample, cal);
     if (mountRequested) {
       // Copy the matching raw sample and calibration. Frame conversion and UART stay in the loop.
       mountReading_.publish({sample, cal, measured.absolute});
     }
-    queueCalibrationWrite();
-
     updateMaintenance(sample, measured, esp_timer_get_time());
-    if (calibration_.active() && calibration_.update(sample, skipped)) gyroDirty_ = true;
+    if (calibration_.active() && calibration_.update(sample, skipped)) {
+      pendingCalibration_ = calibration_.forStorage();
+      startStorage(Work::Gyro, now);
+    }
+    queueAccelerometerWrite(now);
+
     const auto baseline = baseline_.view(baselineFrame_);
-    const bool calibrating = calibration_.active();
-    const bool canCalibrate = connected && !calibrating && pending_ != Work::Accelerometer && !baseline.active();
+    const bool calibrating = calibration_.active() || pending_ == Work::Gyro;
+    const bool gyroConfirmed = cal.gyroConfirmed && !calibrating;
+    const bool idle = pending_ == Work::None && !calibrating && !baseline.active();
+    const bool canCalibrate = connected && idle && !gyroConfirmed;
+    const bool canReset = idle && (baseline.saved.samples || calibration_.storedGyroAvailable() ||
+                                   reset_ == ResetState::Error);
     const Snapshot result{measured, now, skippedSlots, sequence, sample.status, calibration_.state(),
-                          state_, connected, cal.accelConfirmed, cal.gyroConfirmed,
-                          calibrating, canCalibrate, baseline};
+                          state_, connected, cal.accelConfirmed, gyroConfirmed, calibrating, canCalibrate,
+                          baseline, controlRevision_, reset_, gyroSaveFailed_, canReset};
     snapshot_.publish(result);
   }
 }

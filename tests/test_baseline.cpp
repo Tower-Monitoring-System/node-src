@@ -1,5 +1,6 @@
 #include "BaselineStore.h"
 #include "MpuSampler.h"
+#include "SensorCalibration/CalibrationStore.h"
 #include <Preferences.h>
 #include <cassert>
 #include <cstdio>
@@ -207,14 +208,15 @@ void testRejection() {
 }
 
 MpuSampler sampler(Wire, 0x68);
-bool savingSeen = false;
+bool allowStorage = true, savingSeen = false, completed = false;
 float beforeRoll = 0, beforeTilt = 0;
 void sampleSlot(unsigned n) {
   Snapshot s;
   sampler.snapshot(s);
   if (n == 20) {
     sampler.setMaintenance(true);
-    assert(!s.calibrating && !s.gyroConfirmed);
+    assert(!s.calibrating && !s.gyroConfirmed && !s.measurementsReady());
+    assert(s.baseline.confirmed && s.canReset); // The saved pose cannot unlock fresh readings.
     assert(!sampler.requestMaintenance(MaintenanceCommand::Baseline));
     assert(sampler.requestMaintenance(MaintenanceCommand::Calibrate));
   }
@@ -228,35 +230,75 @@ void sampleSlot(unsigned n) {
   }
   if (n == 2150) {
     assert(s.baseline.ready && s.gyroConfirmed && s.baseline.target == 1500);
-    assert(s.baseline.state == BaselineState::Idle && !s.baseline.collected && !s.baseline.confirmed);
+    assert(s.baseline.state == BaselineState::Idle && !s.baseline.collected && !s.measurementsReady());
     beforeRoll = s.inclination.absolute.roll;
     beforeTilt = s.inclination.absolute.tilt;
     assert(sampler.requestMaintenance(MaintenanceCommand::Baseline));
   }
   if (n == 2160) {
-    assert(s.baseline.active() && s.baseline.collected > 0);
+    assert(s.baseline.active() && s.baseline.collected > 0 && !s.measurementsReady());
     assert(!sampler.requestMaintenance(MaintenanceCommand::Calibrate));
-    sampler.setMaintenance(false);
+    Wire.registers[0x48] = 200;
   }
-  if (n == 2163) {
-    assert(s.baseline.state == BaselineState::Cancelled && !s.baseline.confirmed);
-    sampler.setMaintenance(true);
+  if (n == 2162) {
+    Wire.registers[0x48] = 0;
+    assert(s.baseline.state == BaselineState::Motion && !s.baseline.collected);
+    assert(!s.gyroConfirmed && s.canCalibrate && !s.measurementsReady());
+    assert(!sampler.requestMaintenance(MaintenanceCommand::Baseline));
+    assert(sampler.requestMaintenance(MaintenanceCommand::Calibrate));
   }
-  if (n == 2225) assert(sampler.requestMaintenance(MaintenanceCommand::Baseline));
-  if (s.baseline.state == BaselineState::Saving && !savingSeen) {
+  if (n == 4250) {
+    assert(s.gyroConfirmed && !s.measurementsReady());
+    assert(sampler.requestMaintenance(MaintenanceCommand::Baseline));
+    allowStorage = false;
+  }
+  if (n == 5800) assert(s.baseline.state == BaselineState::Saving && !s.measurementsReady());
+  if (n == 6050) {
+    assert(s.baseline.state == BaselineState::StorageError && !s.baseline.collected);
+    assert(!s.gyroConfirmed && s.canCalibrate && !s.measurementsReady());
+    allowStorage = true;
+    assert(sampler.requestMaintenance(MaintenanceCommand::Calibrate));
+  }
+  if (n == 8140) {
+    assert(sampler.requestMaintenance(MaintenanceCommand::Baseline));
+    allowStorage = false;
+  }
+  if (n == 9660) {
+    assert(s.baseline.state == BaselineState::Saving && !s.measurementsReady());
+    assert(sampler.requestMaintenance(MaintenanceCommand::Cancel));
+  }
+  if (n == 9662) {
+    assert(s.baseline.state == BaselineState::Cancelled && !s.baseline.collected);
+    assert(!s.gyroConfirmed && s.canCalibrate && !s.measurementsReady());
+    allowStorage = true;
+    assert(sampler.requestMaintenance(MaintenanceCommand::Calibrate));
+  }
+  if (n == 11750) assert(sampler.requestMaintenance(MaintenanceCommand::Baseline));
+  if (s.baseline.state == BaselineState::Saving && n > 11750 && !savingSeen) {
     savingSeen = true;
-    assert(!s.baseline.confirmed && s.baseline.collected == 1500);
-    sampler.setMaintenance(false);
+    assert(!s.measurementsReady() && s.baseline.collected == 1500);
   }
-  assert(n < 3800);
-  if (s.baseline.state == BaselineState::Complete) {
-    assert(savingSeen && s.baseline.confirmed && s.baseline.saved.samples == 1500);
+  if (s.measurementsReady() && !completed) {
+    completed = true;
+    assert(savingSeen && s.baseline.saved.samples == 1500 && s.canReset);
     assert(beforeRoll == s.inclination.absolute.roll && beforeTilt == s.inclination.absolute.tilt);
     assert(s.baseline.saved.angles.roll > 4 && s.baseline.saved.angles.roll < 6);
+    assert(!sampler.requestMaintenance(MaintenanceCommand::Baseline));
+    mock::failWrite = true;
+    assert(sampler.requestMaintenance(MaintenanceCommand::Reset));
+  }
+  if (s.reset == ResetState::Error) {
+    assert(!s.measurementsReady() && s.canReset);
+    mock::failWrite = false;
+    assert(sampler.requestMaintenance(MaintenanceCommand::Reset));
+  }
+  if (s.reset == ResetState::Cleared) {
+    assert(!s.measurementsReady() && !s.baseline.saved.samples && !s.gyroConfirmed && s.canCalibrate);
     throw mock::EndSimulation{};
   }
+  assert(n < 13400);
   mock::nvsAllowed = true;
-  sampler.serviceStorage();
+  if (allowStorage) sampler.serviceStorage();
   mock::nvsAllowed = false;
 }
 
@@ -267,12 +309,20 @@ void testSampler() {
   const int16_t y = -1428, z = -16322;
   Wire.registers[0x3d] = uint16_t(y) >> 8; Wire.registers[0x3e] = uint16_t(y) & 255;
   Wire.registers[0x3f] = uint16_t(z) >> 8; Wire.registers[0x40] = uint16_t(z) & 255;
+  imu::CalibrationData oldCalibration;
+  oldCalibration.accelConfirmed = true;
+  oldCalibration.gyroConfirmed = true;
+  oldCalibration.gyroBiasTemperatureC = 36;
+  assert(imu::writeCalibration(oldCalibration));
+  assert(writeBaseline({{5,0,5}, 1234, baselineFrame(oldCalibration)}));
   assert(sampler.begin(18, 19));
   mock::onRelease = sampleSlot;
   try { mock::samplingTask(mock::context); assert(false); }
   catch (const mock::EndSimulation&) { mock::nvsAllowed = true; }
   BaselineRecord stored;
-  assert(readBaseline(stored) && stored.samples == 1500);
+  assert(!readBaseline(stored));
+  imu::CalibrationData storedCalibration;
+  assert(imu::readCalibration(storedCalibration) && storedCalibration.accelConfirmed && !storedCalibration.gyroConfirmed);
   assert(!sampler.requestMaintenance(MaintenanceCommand::Baseline));
 }
 } // namespace
@@ -282,5 +332,5 @@ int main() {
   testReadiness();
   testRejection();
   testSampler();
-  std::puts("Baseline readiness, wrap, motion, freshness, NVS, AP cancel and live angles passed");
+  std::puts("Baseline readiness, wrap, motion, freshness, NVS, abort/retry, storage deadline, reset and live angles passed");
 }

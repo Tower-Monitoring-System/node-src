@@ -10,8 +10,10 @@
 #include "TowerInclination.h"
 
 namespace nodeimu {
-enum class MaintenanceCommand : uint8_t { Calibrate, Baseline, Cancel };
+enum class MaintenanceCommand : uint8_t { Calibrate, Baseline, Cancel, Reset };
 enum class CommandState : uint8_t { Idle, Saving, Saved, StorageError, Unchanged };
+
+enum class ResetState : uint8_t { Idle, Clearing, Cleared, Error };
 
 struct Snapshot {
   Inclination inclination;
@@ -23,6 +25,13 @@ struct Snapshot {
   bool connected = false, accelConfirmed = false, gyroConfirmed = false;
   bool calibrating = false, canCalibrate = false;
   BaselineView baseline;
+  uint32_t controlRevision = 0;
+  ResetState reset = ResetState::Idle;
+  bool gyroSaveFailed = false, canReset = false;
+
+  bool measurementsReady() const {
+    return gyroConfirmed && !calibrating && baseline.confirmed && baseline.state == BaselineState::Complete;
+  }
 };
 
 struct MountReading {
@@ -44,7 +53,16 @@ class MpuSampler {
   bool takeMountReading(MountReading& result);
 
  private:
-  enum class Work : uint8_t { None, Gyro, Accelerometer };
+  enum class Work : uint8_t { None, Gyro, Accelerometer, Baseline, Reset };
+
+  struct StorageRequest {
+    uint32_t id;
+    Work work;
+    imu::CalibrationData calibration;
+    BaselineRecord baseline;
+  };
+
+  struct StorageResult { uint32_t id; bool saved; };
 
   template <typename T>
   struct Mailbox {
@@ -69,25 +87,29 @@ class MpuSampler {
   uint32_t baselineFrame_ = 0;
   std::atomic<bool> maintenance_{false};
   Work pending_ = Work::None;
+  uint32_t storageId_ = 0, controlRevision_ = 0;
+  int64_t storageDeadline_ = 0;
   imu::CalibrationData pendingCalibration_;
+  ResetState reset_ = ResetState::Idle;
   CommandState state_ = CommandState::Idle;
-  bool busReady_ = false, connected_ = false, gyroDirty_ = false;
+  bool busReady_ = false, connected_ = false, gyroSaveFailed_ = false;
   Mailbox<Snapshot> snapshot_;
   Mailbox<MountReading> mountReading_;
   std::atomic<bool> mountRequested_{false};
   Mailbox<imu::AccelCalibration> accelerometerCommands_;
-  Mailbox<imu::CalibrationData> calibrationWrites_;
-  Mailbox<bool> calibrationResults_;
   Mailbox<MaintenanceCommand> maintenanceCommands_;
-  Mailbox<BaselineRecord> baselineWrites_;
-  Mailbox<bool> baselineResults_;
+  Mailbox<StorageRequest> storageWrites_;
+  Mailbox<StorageResult> storageResults_;
   StaticTask_t taskControl_;
   StackType_t stack_[kStackBytes / sizeof(StackType_t)];
 
   static void taskEntry(void* context);
   void run();
-  void applyStorageResult();
-  void queueCalibrationWrite();
+  void startStorage(Work work, int64_t now, const BaselineRecord& record = {});
+  void applyStorageResult(int64_t now);
+  void discardStorage();
+  void invalidateGyro();
+  void queueAccelerometerWrite(int64_t now);
   void updateMaintenance(const imu::Sample& sample, const Inclination& measured, int64_t now);
 };
 } // namespace nodeimu

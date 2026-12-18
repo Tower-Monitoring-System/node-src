@@ -86,4 +86,9 @@ bool writeBaseline(const BaselineRecord& pose) {
   record.checksum = crc(record);
   return nvs.putBytes(kKey, &record, sizeof(record)) == sizeof(record);
 }
+
+bool clearBaseline() {
+  Preferences nvs;
+  return nvs.begin(kNamespace) && (!nvs.isKey(kKey) || nvs.remove(kKey));
+}
 } // namespace nodeimu

@@ -122,14 +122,13 @@ void release(unsigned n) {
     assert(fresh && frame.skippedSlots == 2 && frame.inclination.valid());
     assert(fabsf(frame.inclination.absolute.roll - 7) < .02f);
   }
-  if (n == 2832) assert(active->requestMaintenance(nodeimu::MaintenanceCommand::Calibrate));
   if (n == 2840) {
-    assert(frame.calibrating && !active->requestAccelerometer({}));
+    assert(frame.gyroConfirmed && !frame.canCalibrate);
     Wire.available = false;
   }
   if (n == 2844) {
     assert(fresh && !frame.connected && !frame.inclination.valid());
-    assert(!frame.calibrating && frame.calibration == imu::CalibrationState::Cancelled);
+    assert(!frame.calibrating && !frame.gyroConfirmed && !frame.measurementsReady());
     Wire.available = true;
   }
   if (n == 2939) active->requestMountReading();
