@@ -101,7 +101,7 @@ esp_err_t MaintenanceDashboard::snapshot(httpd_req_t* request) {
   nodeimu::Snapshot s;
   const bool fresh = dashboard.sampler_.snapshot(s);
   const bool ready = fresh && s.connected && s.measurementsReady();
-  const bool valid = ready && s.inclination.valid();
+  const bool valid = fresh && s.connected && s.inclination.valid();
   const auto& b = s.baseline;
   char x[24], y[24], z[24], bx[24], by[24], bz[24];
   number(x, valid ? s.inclination.absolute.roll : NAN);

@@ -95,7 +95,9 @@ async function main() {
       await send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<500});
       assert(await evalJs("document.documentElement.scrollWidth <= innerWidth && document.querySelector('canvas').clientWidth > 250"));
     }
-    assert(await evalJs("document.querySelector('#roll').textContent === '—' && document.querySelector('#baseZ').textContent === '—'"));
+    const liveVisible = "['roll','pitch','spatialTilt'].map(id => document.getElementById(id).textContent).join(',') === '1.235,-2.346,12.346'";
+    const baselineHidden = "['baseX','baseY','baseZ'].every(id => document.getElementById(id).textContent === '—')";
+    assert(await evalJs(liveVisible + ' && ' + baselineHidden + ' && count > 0'));
     assert(await evalJs("document.querySelector('#calibrate').classList.contains('primary') && document.querySelector('#setBase').disabled"));
     assert.deepEqual(actions, []);
 
@@ -113,7 +115,7 @@ async function main() {
     await evalJs("document.querySelector('#calibrate').click()");
     Object.assign(state,{calibrationCancelled:false,gyro:true,canCalibrate:false,canBaseline:true});
     await waitFor("!document.querySelector('#setBase').disabled && !document.querySelector('#calibrate').classList.contains('primary')");
-    assert(await evalJs("document.querySelector('#roll').textContent === '—' && document.querySelector('#setBase').classList.contains('primary')"));
+    assert(await evalJs(liveVisible + ' && ' + baselineHidden + " && document.querySelector('#setBase').classList.contains('primary')"));
     assert(await evalJs("document.querySelector('#setBase').click(); !document.querySelector('#baselineSpinner').hidden"));
     state.canBaseline = false;
     Object.assign(state.baseline,{state:'Collecting',active:true,collected:636});
@@ -121,7 +123,7 @@ async function main() {
     Object.assign(state,{gyro:false,canCalibrate:true});
     Object.assign(state.baseline,{state:'Motion detected',active:false,collected:636});
     await waitFor("document.querySelector('#state').textContent === 'Motion detected · press Calibrate to retry' && document.querySelector('#progress').value === 0 && document.querySelector('#baselineSpinner').hidden");
-    assert(await evalJs("document.querySelector('#baseZ').textContent === '—' && document.querySelector('#roll').textContent === '—'"));
+    assert(await evalJs(liveVisible + ' && ' + baselineHidden));
 
     await evalJs("document.querySelector('#calibrate').click()");
     Object.assign(state,{gyro:true,canCalibrate:false,canBaseline:true});
@@ -131,10 +133,11 @@ async function main() {
     state.canBaseline = false;
     Object.assign(state.baseline,{state:'Saving',active:true,collected:1500});
     await waitFor("document.querySelector('#progress').value === 1500 && !document.querySelector('#cancel').disabled");
+    assert(await evalJs(liveVisible + ' && ' + baselineHidden));
     state.ready = true;
     Object.assign(state.baseline,{state:'Complete',active:false,confirmed:true,savedSamples:1500,
       angles:[1.23456789,-2.34567891,12.3456789]});
-    await waitFor("document.querySelector('#spatialTilt').textContent === '12.346' && document.querySelector('#baseZ').textContent === '12.346'");
+    await waitFor("['baseX','baseY','baseZ'].map(id => document.getElementById(id).textContent).join(',') === '1.235,-2.346,12.346'");
     assert(await evalJs("count > 0"));
 
     await evalJs("window.confirm = () => false; document.querySelector('#cancel').click()");
@@ -142,9 +145,14 @@ async function main() {
     await evalJs("window.confirm = () => true; document.querySelector('#cancel').click()");
     Object.assign(state,{ready:false,gyro:false,reset:'clearing'});
     Object.assign(state.baseline,{state:'Idle',active:false,confirmed:false,collected:0});
-    await waitFor("document.querySelector('#state').textContent === 'Clearing calibration…' && count === 0");
+    await waitFor("document.querySelector('#state').textContent === 'Clearing calibration…'");
+    assert(await evalJs(liveVisible + ' && ' + baselineHidden + ' && count > 0'));
     Object.assign(state,{reset:'cleared',canCalibrate:true,canReset:false});
     await waitFor("document.querySelector('#state').textContent.includes('Calibration cleared') && document.querySelector('#cancel').disabled");
+    Object.assign(state,{fresh:false,connected:false});
+    await waitFor("document.querySelector('#roll').textContent === '—'");
+    Object.assign(state,{fresh:true,connected:true});
+    await waitFor(liveVisible + ' && ' + baselineHidden);
     assert.deepEqual(actions,['calibrate','calibrate','cancel','calibrate','baseline','calibrate','baseline','reset']);
     console.log('Dashboard passed on desktop and mobile: manual sequence, stalled acknowledgement, motion abort, visibility, cancel and confirmed reset');
     await cdp('Browser.close').catch(() => {});

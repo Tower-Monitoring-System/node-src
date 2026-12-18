@@ -204,18 +204,18 @@ function render(s) {
   text('status', !s.fresh ? 'Data stale' : s.connected ? 'MPU6050 connected' : 'MPU6050 offline');
   text('state',state);
   $('state').classList.toggle('ready', Boolean(s.fresh && s.ready));
-  const show = s.fresh && s.ready && !['calibrate','baseline','cancel','reset'].includes(pending?.action);
-  ['roll','pitch','spatialTilt'].forEach((id,i) => text(id,format(show ? s.live[i] : null)));
-  ['baseX','baseY','baseZ'].forEach((id,i) => text(id,format(show ? b.angles[i] : null)));
-  text('baselineState', show ? 'Confirmed · ' + b.savedSamples + ' samples' : b.active ? b.state : 'Baseline unset');
+  const showLive = s.fresh && s.connected;
+  const showBaseline = showLive && s.ready && !pending;
+  ['roll','pitch','spatialTilt'].forEach((id,i) => text(id,format(showLive ? s.live[i] : null)));
+  ['baseX','baseY','baseZ'].forEach((id,i) => text(id,format(showBaseline ? b.angles[i] : null)));
+  text('baselineState', showBaseline ? 'Confirmed · ' + b.savedSamples + ' samples' : b.active ? b.state : 'Baseline unset');
   $('progress').max = b.target || 1500;
-  const collected = b.active || show ? b.collected : 0;
+  const collected = b.active || showBaseline ? b.collected : 0;
   $('progress').value = collected;
   text('samples', collected + ' / ' + (b.target || 1500) + ' valid samples');
-  if (!show || s.timeUs < lastUs) {
-    if (count) resetChart();
-  }
-  if (show && logging && s.seq !== lastSeq) {
+  if (s.fresh && s.timeUs < lastUs) resetChart();
+  if (!showLive) transportEpoch++;
+  if (showLive && logging && s.seq !== lastSeq) {
     lastSeq = s.seq; lastUs = s.timeUs; point(s); draw();
   }
   buttons();

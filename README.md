@@ -35,7 +35,7 @@ OLED, the dashboard and LoRa v1 use X for roll, Y for legacy pitch and Z for abs
 5. Read the confirmed Baseline X/Y/Z on the dashboard. Google Apps Script calculates relative tilt using X/Y and the configured baseline X/Y. Baseline Z shows the absolute spatial tilt of the averaged baseline pose.
 6. Hold GPIO23 for 2 seconds again to turn Wi-Fi off.
 
-Dashboard readouts, baseline values and chart appear after Calibrate and Set baseline both succeed. A reboot, MPU6050 disconnect or change to accelerometer correction requires both steps again. LoRa and OLED use their regular live measurements. Collection and stability settings are in [BaselineCapture.h](Node/src/Imu/BaselineCapture.h).
+Dashboard roll, pitch, spatial tilt and the live chart are available with valid MPU6050 samples. Baseline values appear after Calibrate and Set baseline both succeed. A reboot, MPU6050 disconnect or change to accelerometer correction requires both steps again. LoRa and OLED use their regular live measurements. Collection and stability settings are in [BaselineCapture.h](Node/src/Imu/BaselineCapture.h).
 
 While Wi-Fi owns ADC2, the Node pauses LM35 and battery measurements. The existing relay state is retained, and a scheduled telemetry cycle that needs a fresh battery reading can be skipped. With Wi-Fi off, ADC2 restarts from fresh data. [ESP32 ADC2 limitation](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-reference/peripherals/gpio.html)
 
