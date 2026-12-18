@@ -5,6 +5,7 @@
 
 namespace {
 using namespace imu;
+using nodeimu::InclinationState;
 
 Vec3 toSensor(Vec3 node) {
   constexpr int8_t axes[] = {config::kMountingX, config::kMountingY, config::kMountingZ};
@@ -34,46 +35,100 @@ void near(float measured, float expected, float tolerance = .001f) {
   assert(isfinite(measured) && fabsf(measured - expected) < tolerance);
 }
 
-void verifyReferenceAndLiveAngles() {
+void verifyKalmanThenAverage() {
   nodeimu::TowerInclination node;
-  InclinationPipeline reference;
+  KalmanFilter reference(config::gravityNoiseFromDegrees(.001f, .03f));
   CalibrationData cal;
-  cal.accelConfirmed = cal.gyroConfirmed = true;
-  constexpr float poses[][2] = {{2, -1}, {2.05f, -1.03f}, {-3, 4}, {3, -4}};
-  unsigned n = 0;
-  for (const auto& pose : poses) {
-    nodeimu::Inclination measured;
-    for (unsigned slot = 0; slot < 180; ++slot) {
-      auto input = sample(++n, pose[0], pose[1]);
-      if (slot == 80) input.status = SampleStatus::I2cError;
-      if (slot == 100) input = sample(n, pose[0], pose[1], {}, .21f);
-      measured = node.update(input, cal);
-      const auto expected = reference.update(input, cal, nodeimu::kProductionStage);
-      assert(measured.state == expected.states[nodeimu::kProductionStage]);
-      assert(measured.valid == expected.usable(nodeimu::kProductionStage));
-      if (measured.valid) {
-        const auto angles = expected.stages[nodeimu::kProductionStage];
-        near(measured.absolute.roll, angles.roll, .000001f);
-        near(measured.absolute.pitch, angles.pitch, .000001f);
-        near(measured.absolute.tilt, angles.tilt, .000001f);
-      } else {
-        assert(isnan(measured.absolute.roll) && isnan(measured.absolute.pitch) && isnan(measured.absolute.tilt));
-      }
+  config::KalmanParameters noise = config::kStandaloneGravityKalman;
+  const auto expectedNoise = config::gravityNoiseFromDegrees(.001f, .03f);
+  assert(noise.q == expectedNoise.q && noise.r == expectedNoise.r);
+  constexpr unsigned window = 10;
+  Vec3 history[window]{};
+  cal.accel = {{.012f, -.023f, .019f}, {.98f, 1.01f, 1.04f}};
+  cal.accelConfirmed = true;
+  for (unsigned n = 1; n <= 240; ++n) {
+    const float roll = n < 121 ? 180.25f : 179.75f;
+    const float pitch = n < 121 ? 2.0f : -3.0f;
+    auto input = sample(n, roll, pitch);
+    const auto a = input.accelerationG;
+    input.accelerationG = {a.x / cal.accel.scale.x + cal.accel.offsetG.x,
+                           a.y / cal.accel.scale.y + cal.accel.offsetG.y,
+                           a.z / cal.accel.scale.z + cal.accel.offsetG.z};
+    const auto measured = node.update(input, cal);
+    const auto direction = tilt::normalized(tilt::gravityVector({roll, pitch, NAN}));
+    history[(n - 1) % window] = reference.update(direction);
+    if (n < window) {
+      assert(!measured.valid() && measured.state == InclinationState::WarmingUp);
+      assert(isnan(measured.absolute.roll) && isnan(measured.yawDegrees));
+      continue;
     }
-    near(measured.absolute.roll, pose[0], .005f);
-    near(measured.absolute.pitch, pose[1], .005f);
-    near(nodeimu::legacyPitch(measured), -pose[1], .005f);
+    Vec3 sum{};
+    for (const auto& v : history) {
+      sum.x += v.x;
+      sum.y += v.y;
+      sum.z += v.z;
+    }
+    const auto expected = tilt::fromGravity(tilt::normalized(sum));
+    assert(measured.valid());
+    near(magnitude(measured.gravity), 1);
+    near(remainderf(measured.absolute.roll - expected.roll, 360), 0, .0001f);
+    near(measured.absolute.pitch, expected.pitch, .0001f);
+    near(measured.absolute.tilt, expected.tilt, .0001f);
+    assert(fabsf(measured.absolute.roll) > 179.5f);
   }
+}
+
+void verifyInvalidAndGaps() {
+  nodeimu::TowerInclination node;
+  CalibrationData cal;
+  for (unsigned n = 1; n <= 10; ++n) node.update(sample(n, 2, -1), cal);
+  auto duplicate = sample(10, 2, -1);
+  duplicate.timeUs += 100;
+  assert(node.update(duplicate, cal).state == InclinationState::Gap);
+  for (unsigned n = 11; n <= 20; ++n)
+    assert(node.update(sample(n, 2, -1), cal).valid() == (n == 20));
+
+  auto i2c = sample(21);
+  i2c.status = SampleStatus::I2cError;
+  assert(node.update(i2c, cal).state == InclinationState::SensorUnavailable);
+  assert(node.update(sample(22, 3, 4), cal).state == InclinationState::Gap);
+  for (unsigned n = 23; n <= 31; ++n)
+    assert(node.update(sample(n, 3, 4), cal).valid() == (n == 31));
+
+  auto invalid = sample(32);
+  invalid.accelerationG.y = INFINITY;
+  assert(node.update(invalid, cal).state == InclinationState::InvalidAcceleration);
+  assert(node.update(sample(33, 3, 4, {}, .21f), cal).state == InclinationState::Dynamic);
+  auto saturated = sample(34);
+  saturated.status = SampleStatus::Saturated;
+  assert(node.update(saturated, cal).state == InclinationState::InvalidAcceleration);
+  assert(node.update(sample(100, -3, 4), cal).state == InclinationState::Gap);
+  for (unsigned n = 101; n < 109; ++n)
+    assert(node.update(sample(n, -3, 4), cal).state == InclinationState::WarmingUp);
+  auto accelOnly = sample(109, -3, 4);
+  accelOnly.status = SampleStatus::GyroSaturated;
+  const auto afterGap = node.update(accelOnly, cal);
+  assert(afterGap.valid() && isnan(afterGap.yawDegrees));
+  near(afterGap.absolute.roll, -3);
+  near(afterGap.absolute.pitch, 4);
+  near(nodeimu::legacyPitch(afterGap), -4);
+  node.interrupt();
+  assert(node.update(sample(1, 2, -1), cal).state == InclinationState::WarmingUp);
 }
 
 void verifyYawAndProtocol() {
   nodeimu::TowerInclination node;
   CalibrationData cal;
   cal.gyroConfirmed = true;
+  cal.gyroBiasDps = toSensor({.17f, -.21f, .34f});
+  const auto spinning = [&](unsigned n, float yawRate) {
+    auto input = sample(n, 0, 0, {.17f, -.21f, yawRate + .34f});
+    return input;
+  };
   nodeimu::Inclination measured;
   unsigned n;
   for (n = 1; n <= 115; ++n)
-    measured = node.update(sample(n, 0, 0, {0, 0, n > 15 ? 15.0f : 0.0f}), cal);
+    measured = node.update(spinning(n, n > 15 ? 15.0f : 0.0f), cal);
   near(measured.yawDegrees, -30);
   near(measured.absolute.tilt, 0);
   using namespace TowerLoRaProtocol;
@@ -90,10 +145,26 @@ void verifyYawAndProtocol() {
   for (unsigned i = 0; i < sizeof(packet); ++i)
     result = parser.push(reinterpret_cast<const uint8_t*>(&packet)[i], decoded, ack);
   assert(result == ParseResult::DATA && decoded.zCentidegrees == -3000);
+  AckPacket reply{};
+  reply.nodeId = 1;
+  reply.messageId = 7;
+  reply.status = ACK_ACCEPTED;
+  finalize(reply);
+  for (unsigned i = 0; i < sizeof(reply); ++i)
+    result = parser.push(reinterpret_cast<const uint8_t*>(&reply)[i], decoded, ack);
+  assert(result == ParseResult::ACK && validate(ack) && ack.nodeId == 1 && ack.messageId == 7);
+
+  auto missing = spinning(116, 15);
+  missing.status = SampleStatus::I2cError;
+  assert(isnan(node.update(missing, cal).yawDegrees));
+  for (n = 117; n < 126; ++n) assert(isnan(node.update(spinning(n, 15), cal).yawDegrees));
+  near(node.update(spinning(126, 15), cal).yawDegrees, -32.7f);
+  for (n = 150; n < 159; ++n) assert(isnan(node.update(spinning(n, 0), cal).yawDegrees));
+  near(node.update(spinning(159, 0), cal).yawDegrees, 0);
 
   node.interrupt();
   for (n = 1; n <= 20; ++n) measured = node.update(sample(n, 0, 90), cal);
-  assert(measured.valid && isnan(measured.absolute.roll) && isnan(measured.yawDegrees));
+  assert(measured.valid() && isnan(measured.absolute.roll) && isnan(measured.yawDegrees));
   near(measured.absolute.tilt, 90);
   setOrientation(packet, measured.absolute.roll, nodeimu::legacyPitch(measured), measured.yawDegrees);
   assert(packet.yCentidegrees == -9000 && packet.zCentidegrees == 0 && !(packet.validFlags & FLAG_Z_VALID));
@@ -101,7 +172,8 @@ void verifyYawAndProtocol() {
 } // namespace
 
 int main() {
-  verifyReferenceAndLiveAngles();
+  verifyKalmanThenAverage();
+  verifyInvalidAndGaps();
   verifyYawAndProtocol();
-  std::puts("Absolute reference filtering, signed inclination, singularities and LoRa v1 yaw passed");
+  std::puts("Kalman then vector average, window recovery, wrapping and LoRa v1 yaw passed");
 }

@@ -1,13 +1,21 @@
 #pragma once
-#include "NodeImuSettings.h"
+#include "KalmanFilter/KalmanFilter.h"
+#include "MovingAverageFilter/MovingAverageFilter.h"
+#include "SensorCalibration/SensorCalibration.h"
+#include "TiltCalculator/TiltCalculator.h"
 
 namespace nodeimu {
+
+enum class InclinationState : uint8_t {
+  SensorUnavailable, InvalidAcceleration, Dynamic, Gap, WarmingUp, UndefinedGravity, Ready
+};
+
 struct Inclination {
   imu::Angles absolute;
   imu::Vec3 gravity;
   float yawDegrees = NAN;
-  imu::StageState state = imu::StageState::SensorUnavailable;
-  bool valid = false;
+  InclinationState state = InclinationState::SensorUnavailable;
+  bool valid() const { return state == InclinationState::Ready; }
 };
 
 class TowerInclination {
@@ -16,13 +24,17 @@ class TowerInclination {
   void interrupt();
 
  private:
-  const imu::tilt::Mounting mounting_{config::kMountingX, config::kMountingY, config::kMountingZ};
-  imu::InclinationPipeline pipeline_;
+  imu::KalmanFilter kalman_{config::kStandaloneGravityKalman};
+  imu::MovingAverageFilter average_;
+  int64_t lastSampleUs_ = -1, lastGravityUs_ = -1;
+  uint32_t lastSequence_ = 0;
+
   imu::Vec3 heading_;
   int64_t lastGyroUs_ = -1;
   bool gyroContinuous_ = false;
 
-  float updateYaw(const imu::Sample& sample, imu::Vec3 gyro, bool gyroValid,
+  void updateGravity(const imu::Sample& sample, const imu::AccelCalibration& calibration, Inclination& out);
+  float updateYaw(const imu::Sample& sample, const imu::CalibrationData& calibration,
                   imu::Vec3 gravity, bool gap);
 };
 

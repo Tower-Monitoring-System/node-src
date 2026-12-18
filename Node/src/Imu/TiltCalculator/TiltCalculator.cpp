@@ -46,12 +46,6 @@ Angles fromGravity(Vec3 g) {
           atan2f(hypotf(g.x, g.y), g.z) * kDegreesPerRadian};
 }
 
-Angles paperAxes(Vec3 g) {
-  const Angles a = fromGravity(g);
-  if (!isfinite(a.tilt)) return {};
-  return {-a.pitch, atan2f(g.y, hypotf(g.x, g.z)) * kDegreesPerRadian, a.tilt};
-}
-
 Vec3 gravityVector(Angles angles) {
   if (fabsf(angles.pitch) == 90.0f) return {-copysignf(1.0f, angles.pitch), 0, 0};
   const float roll = angles.roll / kDegreesPerRadian;
@@ -92,25 +86,6 @@ Vec3 blendDirections(Vec3 from, Vec3 to, float weight) {
   const float c = cosf(angle), s = sinf(angle);
   return normalized({c * from.x + s * tangent.x, c * from.y + s * tangent.y,
                      c * from.z + s * tangent.z});
-}
-
-Angles fromAxes(float roll, float pitch) {
-  const Vec3 g = gravityVector({roll, pitch, NAN});
-  return {roll, pitch, atan2f(hypotf(g.x, g.y), g.z) * kDegreesPerRadian};
-}
-
-float separation(Vec3 reference, Vec3 measured) {
-  if (!finite(reference) || !finite(measured) ||
-      magnitude(reference) < kMinDirectionLength || magnitude(measured) < kMinDirectionLength) return NAN;
-  const double ax = reference.x, ay = reference.y, az = reference.z;
-  const double bx = measured.x, by = measured.y, bz = measured.z;
-  const double x = ay * bz - az * by, y = az * bx - ax * bz, z = ax * by - ay * bx;
-  return static_cast<float>(atan2(sqrt(x*x + y*y + z*z), ax*bx + ay*by + az*bz) *
-                            kDegreesPerRadian);
-}
-
-float wrap180(float degrees) {
-  return isfinite(degrees) ? remainderf(degrees, 360.0f) : NAN;
 }
 
 } // namespace tilt

@@ -31,23 +31,27 @@ void release(unsigned n) {
     const imu::AccelCalibration measured{{0, -.017f, 0}, {1, 1, 1}};
     if (n == 25) {
       assert(fresh && frame.connected && frame.accelConfirmed && !frame.gyroConfirmed);
-      assert(frame.inclination.valid && fabsf(frame.inclination.absolute.roll - 7) < .02f);
+      assert(frame.inclination.valid() && fabsf(frame.inclination.absolute.roll - 7) < .02f);
       mock::failWrite = true;
       assert(active->requestAccelerometer(measured));
     }
     if (n == 29) {
-      assert(frame.command == nodeimu::CommandState::StorageError && frame.inclination.valid);
+      assert(frame.command == nodeimu::CommandState::StorageError && frame.inclination.valid());
       assert(fabsf(frame.inclination.absolute.roll - 7) < .02f);
       mock::failWrite = false;
       assert(active->requestAccelerometer(measured));
     }
     if (n == 35) {
       assert(frame.command == nodeimu::CommandState::Saved);
-      assert(frame.accelConfirmed && !frame.gyroConfirmed && frame.inclination.valid);
+      assert(frame.accelConfirmed && !frame.gyroConfirmed && !frame.inclination.valid());
+      assert(frame.inclination.state == nodeimu::InclinationState::WarmingUp);
+    }
+    if (n == 45) {
+      assert(frame.inclination.valid());
       assert(fabsf(frame.inclination.absolute.roll - 6) < .10f);
       assert(active->requestAccelerometer(measured));
     }
-    if (n == 39) {
+    if (n == 49) {
       assert(frame.command == nodeimu::CommandState::Unchanged);
       throw mock::EndSimulation{};
     }
@@ -57,7 +61,7 @@ void release(unsigned n) {
   nodeimu::MountReading mount;
   if (n == 20) {
     assert(fresh && frame.connected && frame.accelConfirmed && !frame.gyroConfirmed);
-    assert(frame.inclination.valid && isnan(frame.inclination.yawDegrees));
+    assert(frame.inclination.valid() && isnan(frame.inclination.yawDegrees));
     assert(!active->takeMountReading(mount));
     assert(active->requestMountReading() == 400000);
   }
@@ -86,20 +90,20 @@ void release(unsigned n) {
     setRoll(7);
   }
   if (n == 2820) {
-    assert(fresh && frame.connected && frame.inclination.valid);
+    assert(fresh && frame.connected && frame.inclination.valid());
     assert(fabsf(frame.inclination.absolute.roll - 7) < .02f);
     assert(frame.timeUs == int64_t(n - 1) * 20000);
     mock::clockMs += 45;
   }
-  if (n == 2821) assert(fresh && frame.skippedSlots == 2 && !frame.inclination.valid);
+  if (n == 2821) assert(fresh && frame.skippedSlots == 2 && !frame.inclination.valid());
   if (n == 2840) Wire.available = false;
   if (n == 2844) {
-    assert(fresh && !frame.connected && !frame.inclination.valid);
+    assert(fresh && !frame.connected && !frame.inclination.valid());
     Wire.available = true;
   }
   if (n == 2939) active->requestMountReading();
   if (n == 2940) {
-    assert(fresh && frame.connected && frame.inclination.valid && !frame.gyroConfirmed);
+    assert(fresh && frame.connected && frame.inclination.valid() && !frame.gyroConfirmed);
     assert(fabsf(frame.inclination.absolute.roll - 7) < .02f);
     throw mock::EndSimulation{};
   }

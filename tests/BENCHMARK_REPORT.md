@@ -1,51 +1,78 @@
-# Node absolute-orientation regression report
+# MPU6050 production pipeline benchmark
 
 **SIMULATED — NOT EXPERIMENTAL TOPCON GM-55 DATA**
 
-The ESP32 WROOM acquires direct MPU6050 register samples every 20 ms on GPIO18/19 at 400 kHz. The hardware DLPF, six-face accelerometer and stationary gyro calibration, signed mounting `(1, -2, -3)`, filter implementations and Kalman Standalone parameters match the pre-refactor build. The Node publishes current filtered orientation. LoRa v1 uses roll for X, legacy pitch for Y and gyro-relative yaw for Z. The structural baseline and inclination alarms belong to Google Apps Script.
+The before build at `7627f4a` publishes Kalman Standalone. The new build publishes the normalized mean of 10 consecutive Kalman gravity vectors. Both use the same 50 Hz acquisition, DLPF CFG 4, mounting `(1, -2, -3)` and calibration. The Kalman source matches companion revision `32a1d6a` where Q = 0.001 and R = 0.03.
 
-## Compare against the reference and the previous Node
+## Reproduce
 
-Use a C++17 compiler and the adjacent reference checkout at revision `32a1d6a`. The optional comparison source is a checkout or archive of `node-src` at `cf87ef3`.
+Use a previous Node checkout or source archive and the companion synthetic fixture at `32a1d6a`.
 
 ~~~sh
 python tests/benchmark_node.py --reference-repo ../read-value-mpu6050-sensor --before-repo /path/to/node-src-before
 ~~~
 
-The executables receive the same timestamped, seeded samples and independently derive accelerometer coefficients and gyro bias. The generator's warm-up and scored measurements are unchanged. All comparisons use absolute orientation. The sweep covers signed and biaxial postures, motion, vibration, temperature, missing reads, injected I²C errors and Euler poles.
+The two builds receive the same seeded raw sensor streams and timestamps. The fixture preparation is preserved and treated as ordinary absolute orientation input. The JSON includes per-scenario and common-valid-sample statistics.
 
-| Compared with Node | Frames | Finite values | Maximum difference |
+## Absolute angle accuracy and stability
+
+Seed `302055`, 65 static posture pairs per axis. Values are in degrees. SD and peak-to-peak describe error against simulated truth.
+
+| Axis | Version | MAE | RMSE | Max absolute | SD | Peak-to-peak |
+|---|---|---:|---:|---:|---:|---:|
+| Roll | Before | 0.03305 | 0.03341 | 0.04345 | 0.00492 | 0.02494 |
+| Roll | After | 0.03299 | 0.03334 | 0.04296 | 0.00488 | 0.02372 |
+| Pitch | Before | 0.00442 | 0.00557 | 0.01815 | 0.00554 | 0.02652 |
+| Pitch | After | 0.00433 | 0.00541 | 0.01741 | 0.00536 | 0.02553 |
+| Spatial tilt | Before | 0.02163 | 0.02519 | 0.04240 | 0.02494 | 0.08206 |
+| Spatial tilt | After | 0.02138 | 0.02484 | 0.04276 | 0.02464 | 0.08137 |
+
+Pitch meets the 0.010° MAE, 0.015° RMSE and 0.030° maximum-error targets in both builds. Roll and spatial tilt exceed them in both builds. All three axes meet the targets in the ideal static scenario. The synthetic profile includes cross-axis response, temperature sensitivity and sensor noise. Averaging attenuates variation, while the static roll bias remains about 0.033°. This benchmark does not isolate each modeled effect's contribution to that bias.
+
+| Spatial tilt scenario | Version | MAE | RMSE | Max absolute | SD | Peak-to-peak |
+|---|---|---:|---:|---:|---:|---:|
+| Vibration | Before | 0.09842 | 0.11429 | 0.22698 | 0.10812 | 0.38189 |
+| Vibration | After | 0.03572 | 0.04056 | 0.08887 | 0.02171 | 0.12623 |
+| Temperature change | Before | 0.04816 | 0.05206 | 0.11379 | 0.01990 | 0.12858 |
+| Temperature change | After | 0.04803 | 0.05081 | 0.09975 | 0.01660 | 0.10592 |
+| Noisy ramp | Before | 0.06808 | 0.14841 | 0.90936 | 0.13232 | 0.92029 |
+| Noisy ramp | After | 0.05572 | 0.09832 | 0.53597 | 0.08124 | 0.53896 |
+| Injected I²C errors | Before | 0.02702 | 0.03345 | 0.12154 | 0.03199 | 0.19040 |
+| Injected I²C errors | After | 0.02383 | 0.02864 | 0.09023 | 0.02729 | 0.13552 |
+
+## Response and sample availability
+
+On the clean 0.5° roll ramp, the 90% crossing moves from 0.36 s to 0.46 s and sustained ±2% settling moves from 0.54 s to 0.64 s. The 10-sample average at a 20 ms period has a nominal small-signal delay of 90 ms. Neither build sustains settling within the 5 s noisy ramp.
+
+| Scenario | Scheduled slots | Missing inputs | Injected I²C errors | Spatial tilt unavailable before | Spatial tilt unavailable after |
+|---|---:|---:|---:|---:|---:|
+| Static | 6,500 | 13 | 0 | 26 | 143 |
+| Vibration | 600 | 0 | 0 | 0 | 0 |
+| Temperature change | 6,000 | 11 | 0 | 22 | 110 |
+| Noisy ramp | 250 | 1 | 0 | 2 | 10 |
+| Injected I²C errors | 1,300 | 5 | 126 | 177 | 518 |
+
+After a discontinuity the Node refills its window before publishing. Under injected I²C errors, the previous build retains 13 representative posture pairs. The new build has zero pairs meeting the 80% slot coverage criterion, so the fault accuracy table above uses individual finite samples in both builds.
+
+## Gyro-relative yaw
+
+The yaw fixture rotates at +15°/s about the world vertical for 2 s, which corresponds to −30° in the LoRa convention. Each build reports all 100 measurements. The reference is the prescribed yaw trajectory. Structural baseline-relative inclination is handled by Google Apps Script.
+
+| Build | MAE (°) | RMSE (°) | Max absolute yaw error (°) |
 |---|---:|---:|---:|
-| Reference, selected roll, pitch and spatial tilt | 85,895 | 255,900 | 0° |
-| Previous Node, absolute angles plus legacy pitch and yaw | 85,895 | 426,254 | 0° |
+| Before | 1.05e-06 | 1.55e-06 | 5.30e-06 |
+| After | 1.36e-06 | 1.74e-06 | 4.20e-06 |
 
-Unavailable values matched as well. The tolerance was 0.000001°. Each comparison includes 12,800 stationary warm-up frames. Spatial tilt is a diagnostic value.
-
-## Accuracy against the synthetic fixture
-
-Selected-stage absolute orientation, 65 static posture pairs per axis.
-
-| Axis | MAE (°) | RMSE (°) | Maximum absolute error (°) |
-|---|---:|---:|---:|
-| Roll | 0.03305 | 0.03341 | 0.04345 |
-| Pitch | 0.00442 | 0.00557 | 0.01815 |
-| Spatial tilt | 0.02163 | 0.02519 | 0.04240 |
-
-Pitch meets the 0.010° MAE, 0.015° RMSE and 0.030° maximum-error targets. Roll and spatial tilt exceed them. All three axes pass the ideal static case. Spatial tilt under vibration has 0.09842° MAE, 0.11429° RMSE and 0.22698° maximum error. The clean roll step settles within ±2% in 0.54 s. The noisy ramp does not establish sustained ±2% settling in its five-second window.
-
-## Firmware build and regression coverage
+## Execution time and memory
 
 ESP32 Dev Module with Arduino ESP32 Core 3.3.11 and all warnings enabled.
 
-| Resource | Before (`cf87ef3`) | After | Saved |
+| Resource | Before | After | Saved |
 |---|---:|---:|---:|
-| Flash | 394,648 B | 387,800 B | 6,848 B |
-| Static RAM | 33,756 B | 32,780 B | 976 B |
+| Flash | 387,800 B | 380,128 B | 7,672 B |
+| Static RAM | 32,780 B | 32,012 B | 768 B |
+| Orientation object, host ABI | 1,056 B | 240 B | 816 B |
 
-The host tests cover the 24 right-handed mappings, direct acquisition and DLPF, signed and biaxial angles, yaw singularities, LoRa v1 parsing and flags, 50 Hz deadline and freshness handling, I²C recovery, calibration persistence and failed-write rollback. The real sketch runs against mocked hardware to exercise OLED button and sleep behavior, LM35, battery and overtemperature relay protection.
+The C++17 GCC `-O2` host runner timed each orientation update over 86,795 frames per version. Mean time moved from 1.613 µs to 0.934 µs. The largest observed host times were 196.3 µs and 137.5 µs. These are host elapsed measurements with scheduler effects. ESP32 execution time, jitter and stack high-water mark still need measurement on hardware.
 
-The build was tested on the computer. Hardware verification still includes worst-case timing with simultaneous LoRa/OLED/ADC/NVS activity, per-sensor calibration, overtemperature cut-in and recovery, yaw drift, and paired TOPCON reference measurements.
-
-A separate mock run reproduced a pre-existing LM35 behavior in the earlier build. After a prolonged ADC fault, temperature stayed invalid and the relay stayed energized through 2.6 seconds of valid ADC readings. The LM35 processing and relay code are unchanged in this refactor.
-
-The test runner also passed on the host with extensionless executable names. Fixture sources use a separate directory from the executables.
+Host tests cover signed mounting, positive and negative biaxial inclination, roll wrapping, window restart, yaw across gaps and singularities, LoRa v1 DATA and ACK parsing, 50 Hz timing, calibration NVS and I²C recovery. The Node loop also runs with mocked OLED, battery, LM35 and relay. Reception by the physical Master, yaw drift and paired TOPCON measurements still require field verification.

@@ -11,8 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 IMU = ROOT / "Node/src/Imu"
 LORA = ROOT / "Node/src/LoRa"
 TESTS = ROOT / "tests"
-DSP = ("ComplementaryFilter", "KalmanFilter", "MovingAverageFilter", "SensorCalibration",
-       "SignalStatistics", "TiltCalculator", "InclinationPipeline")
+DSP = ("KalmanFilter", "MovingAverageFilter", "SensorCalibration", "SignalStatistics", "TiltCalculator")
 
 
 def build(cxx, directory, name, sources, imu=IMU):
@@ -39,7 +38,7 @@ def main():
         suites = {
             "persistence": [TESTS / "test_persistence.cpp", store, IMU / "SensorCalibration/SensorCalibration.cpp",
                             IMU / "TiltCalculator/TiltCalculator.cpp", IMU / "SignalStatistics/SignalStatistics.cpp"],
-            "mounting": [TESTS / "test_mounting.cpp", *pipeline_sources()],
+            "mounting": [TESTS / "test_mounting.cpp", IMU / "TiltCalculator/TiltCalculator.cpp"],
             "driver": [TESTS / "test_driver.cpp", driver],
             "inclination": [TESTS / "test_inclination.cpp", *pipeline_sources(), LORA / "LoRaProtocol.cpp"],
             "scheduler": [TESTS / "test_sampler.cpp", IMU / "MpuSampler.cpp", driver, store, *pipeline_sources()],

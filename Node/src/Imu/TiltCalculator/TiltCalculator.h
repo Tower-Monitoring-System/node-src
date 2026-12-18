@@ -16,8 +16,6 @@ struct Mounting {
 };
 
 Angles fromGravity(Vec3 gravity);
-Angles paperAxes(Vec3 gravity);
-Angles fromAxes(float roll, float pitch);
 Vec3 gravityVector(Angles angles);
 Vec3 normalized(Vec3 v);
 // The filter inputs are unit directions. Zero represents an unavailable direction.
@@ -27,8 +25,6 @@ inline bool hasDirection(Vec3 v) {
 }
 Vec3 blendDirections(Vec3 from, Vec3 to, float weight);
 Vec3 rotateGravity(Vec3 gravity, Vec3 bodyRateDps, float seconds);
-float separation(Vec3 reference, Vec3 measured);
-float wrap180(float degrees);
 
 } // namespace tilt
 } // namespace imu

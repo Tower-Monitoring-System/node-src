@@ -139,7 +139,7 @@ void TowerSensors::updateMpu() {
     Serial.printf("[IMU] %s\n", commandStatus(sample.command));
   }
   const auto& tilt = sample.inclination;
-  _data.orientationValid = _mpuReady && tilt.valid;
+  _data.orientationValid = _mpuReady && tilt.valid();
 
   _data.angleXDegrees = _data.orientationValid ? tilt.absolute.roll : NAN;
   _data.angleYDegrees = _data.orientationValid ? nodeimu::legacyPitch(tilt) : NAN;
@@ -171,12 +171,12 @@ void TowerSensors::handleImuCommand() {
       Serial.println("[IMU] No fresh snapshot");
       return;
     }
-    Serial.printf("[IMU] device=%s accel=%s gyro=%s gyroState=%u sample=%u stage=%u state=%u "
+    Serial.printf("[IMU] device=%s accel=%s gyro=%s gyroState=%u sample=%u state=%u "
                   "operation=%s skipped=%lu\n",
                   sample.connected ? "connected" : "offline",
                   sample.accelConfirmed ? "confirmed" : "uncalibrated",
                   sample.gyroConfirmed ? "confirmed" : "unconfirmed",
-                  unsigned(sample.calibration), unsigned(sample.sampleStatus), unsigned(nodeimu::kProductionStage),
+                  unsigned(sample.calibration), unsigned(sample.sampleStatus),
                   unsigned(sample.inclination.state), commandStatus(sample.command),
                   static_cast<unsigned long>(sample.skippedSlots));
   } else if (strcmp(_imuCommand, "IMU MOUNT ON") == 0) {

@@ -4,15 +4,17 @@
 
 The ESP32 WROOM reads the direct MPU6050 registers on IÂ²C1 at **GPIO18/19**, **400 kHz**, with hardware DLPF CFG 4. Its static FreeRTOS task targets **50 Hz** with a 20 ms release period and a 4 ms IÂ²C transaction timeout. Missed deadlines skip slots. LoRa, OLED, LM35, battery and relay use the existing loop. The loop consumes an atomic snapshot that expires after 100 ms.
 
-Production runs the companion project's seven-mode **InclinationPipeline**. Select its published stage at compile time in [NodeImuSettings.h](Node/src/Imu/NodeImuSettings.h). The provisional selection is **Kalman Standalone** for static inclination. Available paired physical records do not identify an experimentally validated filter for this installation. Hybrid Final follows **DLPF â†’ Calibration â†’ Complementary â†’ Kalman â†’ Moving Average**. All seven stage states are maintained so publishing a different mode uses the same reference processing and warm-up behavior.
+The production path is **DLPF → sensor calibration → axis mapping → Kalman Standalone → 10-sample vector Moving Average → absolute orientation → LoRa**. The accelerometer vector is normalized before Kalman, then the mean of the Kalman gravity vectors is normalized before calculating roll, pitch and spatial tilt. Kalman uses the reference unit-gravity tangent conversion of Q = 0.001 and R = 0.03.
 
-Node publishes the current measured orientation. Google Apps Script manages the structural baseline, relative angles, inclination thresholds, statistics and alarms.
+The fixed-size window needs 10 consecutive usable observations. Missing, rejected or discontinuous measurements restart the window. A trustworthy sample at the end of a gap can seed its refill. A gap beyond 55 ms reinitializes the Kalman estimate when gravity returns. Per-axis LoRa validity still applies to the published angles.
+
+Google Apps Script manages the structural baseline, relative inclination, thresholds, statistics and alarms.
 
 ### Calibration and NVS
 
 Use a 115200 baud Serial Monitor with newline termination.
 
-- `IMU STATUS` reports sensor freshness, accelerometer and gyro confirmation, the selected stage and its validity, calibration storage status and missed slots.
+- `IMU STATUS` reports sensor freshness, accelerometer and gyro confirmation, the inclination state, calibration storage status and missed slots.
 - `IMU ACC bx by bz sx sy sz` saves offsets (g) and scale coefficients measured for this MPU6050 in a six-face fixture in Sensor axes. At boot the Node validates and loads the compatible `imu-cal/coefficients` record. Until a valid accelerometer record is present, the provisional output uses identity correction and reports `uncalibrated`.
 - Gyro bias is confirmed from 2,000 accepted stationary samples, about 40 seconds at 50 Hz. The Node reconfirms it after an I²C disconnect. Boot reads and queued calibration writes run outside the sampling task.
 
@@ -22,16 +24,16 @@ The verified mounting maps Node axes to Sensor `(+1, -2, -3)`. Use `IMU MOUNT ON
 
 ### LoRa v1 and OLED
 
-OLED and LoRa v1 use X for roll and Y for legacy pitch. LoRa Z carries gyro-relative yaw. Yaw starts at a local reference, can drift and is unavailable at a singularity or while the gyro is unconfirmed. Absolute spatial tilt is available in the mounting diagnostic. The Master checks the individual validity flags before uploading measurements.
+OLED and LoRa v1 use X for roll and Y for legacy pitch. LoRa Z carries gyro-relative yaw. Yaw integrates the calibrated gyroscope and uses the final gravity vector to project the heading onto the horizontal plane. It starts at a local reference and can drift. It is unavailable during window refill, while gyro calibration is unconfirmed or at a singularity. Absolute spatial tilt is available in the mounting diagnostic. The Master checks the individual validity flags before uploading measurements.
 
 ## Build and verify
 
 ```sh
 arduino-cli compile --fqbn esp32:esp32:esp32 --warnings all Node
 python tests/run_tests.py
-python tests/benchmark_node.py --reference-repo ../read-value-mpu6050-sensor
+python tests/benchmark_node.py --reference-repo ../read-value-mpu6050-sensor --before-repo /path/to/node-src-before
 ```
 
-The benchmark builds the reference repository and the Node pipeline independently. A C++17 compiler is required. Specify the compiler using `--cxx` or `CXX`. [Benchmark results](tests/BENCHMARK_REPORT.md)
+The benchmark takes a checkout or source archive of the preceding Node firmware at `7627f4a` and the companion synthetic fixture at `32a1d6a`. A C++17 compiler is required. Specify it with `--cxx` or `CXX`. [Benchmark procedure and results](tests/BENCHMARK_REPORT.md)
 
-The shared IMU modules match `read-value-mpu6050-sensor` revision `32a1d6a`. The upstream license for the vendored implementation is in [LICENSE.reference-imu](Node/src/Imu/LICENSE.reference-imu).
+The Kalman implementation and sensor calibration were imported from `read-value-mpu6050-sensor` revision `32a1d6a`. The upstream license is in [LICENSE.reference-imu](Node/src/Imu/LICENSE.reference-imu).

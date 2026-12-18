@@ -1,27 +1,13 @@
-#include "InclinationPipeline/InclinationPipeline.h"
-#ifndef REFERENCE_BUILD
 #include "TowerInclination.h"
-#endif
 #include <chrono>
 #include <cstdio>
-#include <cstdlib>
 #include <stdexcept>
 
 namespace {
 using namespace imu;
 
-int run(Stage selected, tilt::Mounting mounting) {
-  if (!mounting.valid()) throw std::runtime_error("Invalid comparison mounting");
-#ifdef REFERENCE_BUILD
-  FilterSettings settings;
-  settings.mounting = mounting;
-  InclinationPipeline pipeline(settings);
-#else
-  if (selected != nodeimu::kProductionStage || mounting.x != config::kMountingX ||
-      mounting.y != config::kMountingY || mounting.z != config::kMountingZ)
-    throw std::runtime_error("Wrong configured Node stage or mounting");
+int run() {
   nodeimu::TowerInclination pipeline;
-#endif
   SensorCalibration calibration;
   double faceSum[6]{};
   unsigned faceCount[6]{}, lastPhase = 0, samples = 0;
@@ -63,24 +49,20 @@ int run(Stage selected, tilt::Mounting mounting) {
     } else {
       if (!calibration.data().gyroConfirmed) throw std::runtime_error("Gyro calibration did not finish");
       const auto start = std::chrono::steady_clock::now();
-#ifdef REFERENCE_BUILD
-      const auto ref = pipeline.update(sample, calibration.data(), selected);
-      const auto absolute = ref.usable(selected) ? ref.stages[selected] : Angles{};
-#else
       const auto measured = pipeline.update(sample, calibration.data());
-      const auto absolute = measured.absolute;
-#endif
       const auto elapsed = std::chrono::duration<double, std::micro>(
           std::chrono::steady_clock::now() - start).count();
       ++samples;
       totalUs += elapsed;
       if (elapsed > maxUs) maxUs = elapsed;
-      std::printf("%u,%.9g,%.9g,%.9g", seq, absolute.roll, absolute.pitch, absolute.tilt);
-#ifndef REFERENCE_BUILD
-      const float pitch = measured.valid ? nodeimu::legacyPitch(measured) : NAN;
-      const float yaw = measured.valid ? measured.yawDegrees : NAN;
-      std::printf(",%.9g,%.9g", pitch, yaw);
+#ifdef BEFORE_BUILD
+      const bool valid = measured.valid;
+#else
+      const bool valid = measured.valid();
 #endif
+      const float yaw = valid ? measured.yawDegrees : NAN;
+      std::printf("%u,%.9g,%.9g,%.9g,%.9g", seq, measured.absolute.roll, measured.absolute.pitch,
+                  measured.absolute.tilt, yaw);
       std::putchar('\n');
     }
     lastPhase = phase;
@@ -93,21 +75,14 @@ int run(Stage selected, tilt::Mounting mounting) {
 
 int main(int argc, char** argv) {
   if (argc == 2 && argv[1][0] == '-') {
-#ifndef REFERENCE_BUILD
-    std::printf("{\"interval_us\":%u,\"gyro_samples\":%u,\"baseline_timeout_ms\":%u,"
-                "\"mounting\":[%d,%d,%d],\"stage\":%u,\"adapter_bytes\":%zu}\n",
-                config::kSampleIntervalUs, config::kCalibrationSamples, config::kBaselineCaptureTimeoutMs,
-                config::kMountingX, config::kMountingY, config::kMountingZ,
-                unsigned(nodeimu::kProductionStage), sizeof(nodeimu::TowerInclination));
-#endif
+    std::printf("{\"interval_us\":%u,\"gyro_samples\":%u,\"mounting\":[%d,%d,%d],\"adapter_bytes\":%zu}\n",
+                config::kSampleIntervalUs, config::kCalibrationSamples,
+                config::kMountingX, config::kMountingY, config::kMountingZ, sizeof(nodeimu::TowerInclination));
     return 0;
   }
   try {
-    if (argc != 5) throw std::runtime_error("Pass the comparison stage ID and mounting axes");
-    const int stage = std::atoi(argv[1]);
-    if (stage < 0 || stage >= StageCount) throw std::runtime_error("Invalid comparison stage");
-    const tilt::Mounting mounting{int8_t(std::atoi(argv[2])), int8_t(std::atoi(argv[3])), int8_t(std::atoi(argv[4]))};
-    return run(static_cast<Stage>(stage), mounting);
+    if (argc != 1) throw std::runtime_error("Unexpected benchmark arguments");
+    return run();
   } catch (const std::exception& error) {
     std::fprintf(stderr, "%s\n", error.what());
     return 1;
