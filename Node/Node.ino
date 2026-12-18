@@ -7,7 +7,7 @@
 constexpr uint8_t OLED_I2C_ADDRESS = 0x3C;
 
 //-------------- MPU6050 --------------//
-// SDA = GPIO21, SCL = GPIO22
+// SDA = GPIO18, SCL = GPIO19
 constexpr int8_t MPU6050_SDA_PIN = 18;
 constexpr int8_t MPU6050_SCL_PIN = 19;
 constexpr uint8_t LM35_PIN = 4;
@@ -99,7 +99,7 @@ void setup() {
 
   if (!towerSensors.begin(MPU6050_SDA_PIN, MPU6050_SCL_PIN, LM35_PIN,
                           BATTERY_MEASURE_PIN, BATTERY_ADC_PIN)) {
-    Serial.println("[SENSOR] OLED/LM35 van tiep tuc; MPU6050 se tu thu lai.");
+    Serial.println("[SENSOR] MPU6050 sampling task unavailable; OLED/LM35 remain active.");
   }
 
   nodeLoRa.begin(millis());

@@ -15,8 +15,7 @@ constexpr uint8_t FLAG_Y_VALID = 1U << 1;
 constexpr uint8_t FLAG_Z_VALID = 1U << 2;
 constexpr uint8_t FLAG_TEMPERATURE_VALID = 1U << 3;
 constexpr uint8_t FLAG_BATTERY_VALID = 1U << 4;
-// X/Y/Z dung cung bo du lieu MPU6050 dang hien thi tren OLED Node:
-// X=Roll, Y=Pitch, Z=Yaw. Bit nay giu nguyen vi tri tren wire protocol.
+// v1 OLED convention: X=Roll, Y=legacy Pitch, Z=gyro-relative Yaw.
 constexpr uint8_t FLAG_FAST_ORIENTATION = 1U << 5;
 
 constexpr uint8_t ACK_ACCEPTED = 0U;
@@ -55,6 +54,7 @@ static_assert(sizeof(AckPacket) == 13U,
               "LoRa ACK packet layout must stay fixed at 13 bytes");
 
 uint16_t crc16Ccitt(const uint8_t *data, size_t length);
+void setOrientation(DataPacket &packet, float roll, float pitch, float yaw);
 void finalize(DataPacket &packet);
 void finalize(AckPacket &packet);
 bool validate(const DataPacket &packet);

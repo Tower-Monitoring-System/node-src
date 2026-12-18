@@ -1,5 +1,6 @@
 #include "LoRaProtocol.h"
 
+#include <math.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -26,6 +27,28 @@ uint16_t crc16Ccitt(const uint8_t *data, size_t length) {
     }
   }
   return crc;
+}
+
+void setOrientation(DataPacket &packet, float roll, float pitch, float yaw) {
+  const auto centidegrees = [](float angle) {
+    return static_cast<int16_t>(lroundf(100 * fmaxf(-180, fminf(180, angle))));
+  };
+  packet.validFlags &= ~(FLAG_X_VALID | FLAG_Y_VALID | FLAG_Z_VALID | FLAG_FAST_ORIENTATION);
+  packet.xCentidegrees = packet.yCentidegrees = packet.zCentidegrees = 0;
+  if (isfinite(roll)) {
+    packet.xCentidegrees = centidegrees(roll);
+    packet.validFlags |= FLAG_X_VALID;
+  }
+  if (isfinite(pitch)) {
+    packet.yCentidegrees = centidegrees(pitch);
+    packet.validFlags |= FLAG_Y_VALID;
+  }
+  if (isfinite(yaw)) {
+    packet.zCentidegrees = centidegrees(yaw);
+    packet.validFlags |= FLAG_Z_VALID;
+  }
+  if (packet.validFlags & (FLAG_X_VALID | FLAG_Y_VALID | FLAG_Z_VALID))
+    packet.validFlags |= FLAG_FAST_ORIENTATION;
 }
 
 void finalize(DataPacket &packet) {

@@ -334,23 +334,10 @@ void NodeLoRaManager::prepareSnapshot(const TowerSensorData &sensorData) {
   _currentPacket.messageId = nextMessageId();
   const char *orientationSource = "NONE";
 
-  const bool orientationValid =
-      sensorData.orientationValid && isfinite(sensorData.angleXDegrees) &&
-      isfinite(sensorData.angleYDegrees) &&
-      isfinite(sensorData.angleZDegrees);
-  if (orientationValid) {
-    // Lay cung mot bo gia tri ma OLED Node dang hien thi de khong tron hai
-    // he quy chieu: X=Roll, Y=Pitch, Z=Yaw cua MPU6050 da qua fast filter.
-    // Structural Tilt van duoc TowerSensors su dung rieng cho canh bao Tower.
-    _currentPacket.xCentidegrees =
-        quantizeSigned(sensorData.angleXDegrees, 100.0F, -180.0F, 180.0F);
-    _currentPacket.yCentidegrees =
-        quantizeSigned(sensorData.angleYDegrees, 100.0F, -180.0F, 180.0F);
-    _currentPacket.zCentidegrees =
-        quantizeSigned(sensorData.angleZDegrees, 100.0F, -180.0F, 180.0F);
-    _currentPacket.validFlags |= FLAG_X_VALID | FLAG_Y_VALID | FLAG_Z_VALID |
-                                 FLAG_FAST_ORIENTATION;
-    orientationSource = "FAST_MPU6050";
+  if (sensorData.orientationValid) {
+    setOrientation(_currentPacket, sensorData.angleXDegrees, sensorData.angleYDegrees,
+                   sensorData.angleZDegrees);
+    orientationSource = "MPU6050_REL_YAW";
   }
 
   if (sensorData.temperatureValid &&
