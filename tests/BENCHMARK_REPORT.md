@@ -29,7 +29,7 @@ Seed `302055` and 65 static posture pairs per axis. All measurements are in degr
 
 With the matrix, both seeds meet the 0.010° MAE, 0.015° RMSE and 0.030° maximum absolute error targets on posture pairs for all three angles. On the second seed, roll MAE/RMSE is 0.00523°/0.00637° and spatial tilt MAE/RMSE is 0.00545°/0.00728°. In the first seed, comparing only the 6,357 valid static slots shared across configurations, matrix roll MAE/RMSE is 0.01121°/0.01395° and spatial tilt is 0.01137°/0.01390°. The per-slot MAE for those two angles still exceeds 0.010° in both seeds.
 
-Across the first seed's 600 vibration slots, spatial tilt RMSE improves from 0.04056° to 0.02182°. Clean-step settling stays at 0.64 s. For the noisy ramp with matrix calibration, time to 90% changes from 0.540 s to 0.601 s and the response has less overshoot. The short prescribed yaw rotation has the same error in the three configurations. LoRa v1 Z still carries gyro-relative yaw.
+Across the first seed's 600 vibration slots, spatial tilt RMSE improves from 0.04056° to 0.02182°. Clean-step settling stays at 0.64 s. For the noisy ramp with matrix calibration, time to 90% changes from 0.540 s to 0.601 s and the response has less overshoot. The short prescribed yaw rotation has the same error in the three configurations. That firmware revision carried gyro-relative yaw in LoRa v1 Z. The current revision carries absolute spatial tilt.
 
 ## Recovery and sample availability
 
@@ -59,3 +59,7 @@ Host tests cover the diagonal and matrix NVS records, failed writes and CRC, six
 The baseline and dashboard build was replayed using seed `302055` and the same fixture and models. All scored orientation, recovery, response and yaw metrics equal the recorded `60c2d35` results. For the matrix path across the 65 simulated static postures, roll MAE/RMSE are 0.00426°/0.00564°, pitch 0.00507°/0.00608° and spatial tilt 0.00522°/0.00697°. These results describe simulated absolute measurements.
 
 Host tests also exercise the 1,500-sample capture with 50 Hz sampling, the ±180° boundary, invalid and duplicate samples, motion and timeout, AP cancellation, NVS failure and restore, and unchanged live angles. Chromium checks the UI in desktop and phone-sized viewports with a mocked HTTP API. Actual AP and ADC2 transitions, ESP32 timing, NVS power-loss recovery and LoRa reception still need verification on the unit.
+
+## Spatial Tilt Z regression
+
+The three-axis replay covered 92,220 frames per configuration. Across the shared scenarios, all absolute orientation, acquisition recovery and response metrics match the previous dashboard benchmark. The Node now exposes the existing absolute spatial tilt on Z. Host tests cover biaxial tilt, pure rotation about vertical, the ±90° pitch singularity, LoRa packet validity and compatibility with older baseline records.

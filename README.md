@@ -24,18 +24,18 @@ The verified mounting maps Node axes to Sensor `(+1, -2, -3)`. Use `IMU MOUNT ON
 
 ### LoRa v1 and OLED
 
-OLED and LoRa v1 use X for roll and Y for legacy pitch. LoRa Z carries gyro-relative yaw. Yaw integrates the calibrated gyroscope and uses the final gravity vector to project the heading onto the horizontal plane. It starts at a local reference and can drift. It is unavailable during window refill, while gyro calibration is unconfirmed or at a singularity. Absolute spatial tilt is available in the mounting diagnostic. The Master checks the individual validity flags before uploading measurements.
+OLED, the dashboard and LoRa v1 use X for roll, Y for legacy pitch and Z for absolute spatial tilt (0–180°). Spatial tilt is the angle between the filtered gravity vector and the upright axis. It is available when the gravity estimate is ready, including before gyro calibration. LoRa retains its v1 packet format. Consumers that display historical Z should distinguish earlier azimuth readings from spatial tilt in this firmware.
 
 ## Commission the baseline over the maintenance dashboard
 
 1. Fix the enclosure on the tower. Hold the GPIO23 button for 2 seconds to turn on the access point. A short press still wakes the OLED.
 2. Connect to `Tower-Node-01` for Node ID 1 and open `http://192.168.4.1`. Edit the SSID prefix and fixed AP passphrase in [MaintenanceConfig.h](Node/src/WebDashboard/MaintenanceConfig.h), then rebuild and flash the Node.
-3. Run **Calibrate** when available and hold the Node still until **Set baseline** becomes enabled. A valid gyro bias is required. The accelerometer can use its existing calibration or the default correction.
+3. Run **Calibrate** when available. The button shows a loading indicator while calibration is pending or active. Hold the Node still until **Set baseline** becomes enabled. A valid gyro bias is required. The accelerometer can use its existing calibration or the default correction.
 4. Select **Set baseline**. The sampler checks calibrated raw acceleration, gyro rate and dispersion and accepts distinct, valid readings for about 30 s, or 1,500 samples at 50 Hz. **Cancel** can stop capture before the flash write. Motion, a long sample gap or leaving maintenance mode also aborts capture. A completed NVS write is required before the new reference is confirmed.
-5. Copy the confirmed Apps Script values. If HTTP prevents Clipboard API access, the copy button selects the exact values for manual copy. Baseline Z is the gyro-relative yaw at capture and is for diagnostics. LoRa continues to use its existing absolute X/Y and gyro-relative Z conventions.
+5. Read the confirmed Baseline X/Y/Z on the dashboard. Google Apps Script calculates relative tilt using X/Y and the configured baseline X/Y. Baseline Z shows the absolute spatial tilt of the averaged baseline pose.
 6. Hold GPIO23 for 2 seconds again to turn Wi-Fi off.
 
-After a reboot the Node restores the saved reference. A changed mounting or effective accelerometer correction marks it for reconfirmation. Boot-time gyro calibration does not invalidate it. Collection and stability settings are in [BaselineCapture.h](Node/src/Imu/BaselineCapture.h).
+After a reboot the Node restores the saved reference. For older baseline records it preserves X/Y and reconstructs spatial tilt from them. A changed mounting or effective accelerometer correction marks it for reconfirmation. Boot-time gyro calibration does not invalidate it. Collection and stability settings are in [BaselineCapture.h](Node/src/Imu/BaselineCapture.h).
 
 While Wi-Fi owns ADC2, the Node pauses LM35 and battery measurements. The existing relay state is retained, and a scheduled telemetry cycle that needs a fresh battery reading can be skipped. With Wi-Fi off, ADC2 restarts from fresh data. [ESP32 ADC2 limitation](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-reference/peripherals/gpio.html)
 

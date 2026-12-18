@@ -86,9 +86,6 @@ async function main() {
       throw Error('Dashboard condition timed out: ' + condition);
     }
     await send('Page.enable');
-    await send('Page.addScriptToEvaluateOnNewDocument',{
-      source:"Object.defineProperty(navigator,'clipboard',{value:undefined});"
-    });
     await send('Page.navigate',{url:'http://127.0.0.1:' + server.address().port});
     await waitFor("document.querySelector('#roll')?.textContent === '1.235'");
     for (const width of [1280,390]) {
@@ -96,12 +93,15 @@ async function main() {
       assert(await evalJs("document.documentElement.scrollWidth <= innerWidth && document.querySelector('canvas').clientWidth > 250"));
     }
     assert(await evalJs("document.querySelectorAll('[data-line]').length === 3 && !document.querySelector('#setBase').disabled"));
-    await evalJs("document.querySelector('#calibrate').click()");
+    assert(await evalJs("document.querySelector('#spatialTilt').textContent === '12.346'"));
+    assert(await evalJs("!document.querySelector('#copy, #manualCopy')"));
+    assert(await evalJs("document.querySelector('#calibrate').click(); !document.querySelector('#calibrateSpinner').hidden"));
     state.calibrating = true; state.canCalibrate = state.canBaseline = false;
-    await waitFor("document.querySelector('#setBase').disabled && !document.querySelector('#cancel').disabled");
+    await waitFor("document.querySelector('#setBase').disabled && !document.querySelector('#cancel').disabled && !document.querySelector('#calibrateSpinner').hidden");
+    assert(await evalJs("document.querySelector('#calibrate').getAttribute('aria-busy') === 'true'"));
     await evalJs("document.querySelector('#cancel').click()");
     state.calibrating = false; state.canCalibrate = state.canBaseline = true;
-    await waitFor("!document.querySelector('#setBase').disabled");
+    await waitFor("!document.querySelector('#setBase').disabled && document.querySelector('#calibrateSpinner').hidden");
     await evalJs("document.querySelector('#setBase').click()");
     state.canCalibrate = state.canBaseline = false;
     Object.assign(state.baseline,{state:'Collecting', active:true, collected:540});
@@ -110,13 +110,12 @@ async function main() {
     await waitFor("document.querySelector('#cancel').disabled");
     Object.assign(state.baseline,{state:'Complete', active:false, confirmed:true, savedSamples:1500,
       angles:[1.23456789,-2.34567891,12.3456789]});
-    await waitFor("!document.querySelector('#copy').disabled");
-    await evalJs("document.querySelector('#copy').click()");
-    assert(await evalJs("!document.querySelector('#manualCopy').hidden && document.querySelector('#manualCopy').value.includes('ALERT_INITIAL_X=1.23456789')"));
+    await waitFor("document.querySelector('#baselineState').textContent.includes('Confirmed')");
+    assert(await evalJs("document.querySelector('#baseZ').textContent === '12.346'"));
     await evalJs("document.querySelector('#logging').click(); document.querySelector('#reset').click()");
     assert(await evalJs("document.querySelector('#logging').textContent === 'Resume chart'"));
     assert.deepEqual(actions, ['calibrate','cancel','baseline']);
-    console.log('Dashboard passed in Chromium at 1280 px and 390 px, including controls and manual copy');
+    console.log('Dashboard passed in Chromium at 1280 px and 390 px, including Spatial Tilt, baseline and calibration loading');
     await cdp('Browser.close').catch(() => {});
   } finally {
     if (chrome.exitCode === null && chrome.signalCode === null) chrome.kill();

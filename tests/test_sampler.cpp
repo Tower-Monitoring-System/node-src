@@ -61,7 +61,7 @@ void release(unsigned n) {
   nodeimu::MountReading mount;
   if (n == 20) {
     assert(fresh && frame.connected && frame.accelConfirmed && !frame.gyroConfirmed);
-    assert(frame.inclination.valid() && isnan(frame.inclination.yawDegrees));
+    assert(frame.inclination.valid() && fabsf(frame.inclination.absolute.tilt - 5) < .02f);
     assert(!active->takeMountReading(mount));
     assert(active->requestMountReading() == 400000);
   }
@@ -97,7 +97,7 @@ void release(unsigned n) {
     assert(fabsf(frame.inclination.absolute.roll - 5) < .02f);
   }
   if (n == 2300) {
-    assert(frame.gyroConfirmed && fabsf(frame.inclination.yawDegrees) < .01f);
+    assert(frame.gyroConfirmed && fabsf(frame.inclination.absolute.tilt - 5) < .02f);
     const auto& bytes = mock::nvs.at("imu-cal/coefficients");
     assert(bytes.size() == 52 && (bytes[4] & 2));
     setRoll(7);
@@ -141,7 +141,7 @@ int main() {
   Wire.respondingAddress = 0x68;
   Wire.registers[0x75] = 0x68;
   Wire.registers[0x3a] = 1;
-  Wire.registers[0x48] = 131; // A 1 dps sensor Z bias must be confirmed before yaw is used.
+  Wire.registers[0x48] = 131; // A 1 dps sensor Z bias exercises stationary gyro calibration.
   mock::nvs["tower-imu/baseline"] = {10, 20, 30};
   mock::nvs["tower-imu/acc-rev"] = {7, 0, 0, 0};
   const auto earlierRecords = mock::nvs;

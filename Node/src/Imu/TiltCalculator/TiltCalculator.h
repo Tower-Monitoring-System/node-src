@@ -24,7 +24,6 @@ inline bool hasDirection(Vec3 v) {
   return norm2 > 0.5f && norm2 < 1.5f;
 }
 Vec3 blendDirections(Vec3 from, Vec3 to, float weight);
-Vec3 rotateGravity(Vec3 gravity, Vec3 bodyRateDps, float seconds);
 
 } // namespace tilt
 } // namespace imu

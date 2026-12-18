@@ -18,21 +18,14 @@ REFERENCE_REVISION = "32a1d6a45f3e95bae4abb4e0786056368b80b769"
 AXES = ("roll", "pitch", "spatial_tilt")
 BUILDS = ("before", "after_legacy", "after")
 SCENARIOS = {"ideal": 5, "static": 5, "dynamic": 1, "clean_step": 1, "temperature": 1,
-             "vibration": 1, "full_range": 1, "faults": 1, "outage": 1, "yaw": 1}
-YAW_DPS = 15
+             "vibration": 1, "full_range": 1, "faults": 1, "outage": 1}
 
 
 def fixtures(config, fixture, profile, scenario, seed):
-    if scenario in ("clean_step", "yaw"):
+    if scenario == "clean_step":
         session = fixture.Session(config, replace(profile, external_linear_g=(0, 0, 0)), "ideal", seed, 0)
         yield from session.prepare(config)
-        if scenario == "clean_step":
-            yield from session.event()
-        else:
-            pose = fixture.BASELINE
-            rate = tuple(YAW_DPS * axis for axis in fixture.gravity(pose))
-            for _ in range(session.frames(2)):
-                yield session.row("event", "yaw", "known_yaw", pose, rate, reference=pose)
+        yield from session.event()
         return
     source = "static" if scenario in ("faults", "outage") else scenario
     slots = Counter()
@@ -110,7 +103,6 @@ def benchmark(options, fixture, report, revision):
                       if p.name not in ("CalibrationStore.cpp", "MPU6050Driver.cpp", "MpuSampler.cpp")]
     profile = fixture.Profile()
     accumulators = defaultdict(lambda: [report.Stats() for _ in AXES])
-    yaw_stats = defaultdict(report.Stats)
     performance, response, coverage, recovery = {}, {}, {}, {}
     total_timings = defaultdict(list)
 
@@ -154,7 +146,7 @@ def benchmark(options, fixture, report, revision):
                 recovery_rows = []
                 orientation_rows = (row for row in rows if row.runner_phase >= 8)
                 for row, *results in zip(orientation_rows, *streams, strict=True):
-                    if any(len(fields) != 5 or row.sequence != int(fields[0]) for fields in results):
+                    if any(len(fields) != 4 or row.sequence != int(fields[0]) for fields in results):
                         raise ValueError("Output does not match the common input")
                     if row.phase not in fixture.SCORED:
                         continue
@@ -176,9 +168,6 @@ def benchmark(options, fixture, report, revision):
                             grouped[label, row.posture].append((target, values[:3]))
                         if scenario in ("clean_step", "dynamic"):
                             traces[label].append((time, values[0]))
-                        if scenario == "yaw":
-                            expected = -YAW_DPS * (time + config["interval_us"] * 1e-6)
-                            yaw_stats[label].add(fixture.wrap(values[3] - expected), expected)
                 assess_recovery(bursts, recovery_rows)
                 for (label, _), pairs in grouped.items():
                     n = math.ceil(.8 * len(pairs))
@@ -213,7 +202,7 @@ def benchmark(options, fixture, report, revision):
             "node": {"before": previous_config, "after": config}, "repetitions": SCENARIOS,
             "calibration": {"before": "diagonal", "after_legacy": "diagonal", "after": "six_face_matrix"},
             "profile": vars(profile), "targets_deg": report.TARGETS, "absolute": metrics,
-            "yaw": {name: stats.result() for name, stats in yaw_stats.items()}, "input_status": coverage,
+            "input_status": coverage,
             "recovery": recovery, "response": response, "host_performance": performance,
             "host_performance_total": {name: summarize(runs) for name, runs in total_timings.items()}}
 

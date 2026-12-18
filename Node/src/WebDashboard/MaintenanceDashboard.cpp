@@ -100,7 +100,7 @@ esp_err_t MaintenanceDashboard::snapshot(httpd_req_t* request) {
   char x[24], y[24], z[24], bx[24], by[24], bz[24];
   number(x, valid ? s.inclination.absolute.roll : NAN);
   number(y, valid ? nodeimu::legacyPitch(s.inclination) : NAN);
-  number(z, valid ? s.inclination.yawDegrees : NAN);
+  number(z, valid ? s.inclination.absolute.tilt : NAN);
   number(bx, b.saved.angles.roll);
   number(by, b.saved.angles.pitch);
   number(bz, b.saved.angles.tilt);

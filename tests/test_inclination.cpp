@@ -59,7 +59,7 @@ void verifyKalmanThenAverage() {
     history[(n - 1) % window] = reference.update(direction);
     if (n < window) {
       assert(!measured.valid() && measured.state == InclinationState::WarmingUp);
-      assert(isnan(measured.absolute.roll) && isnan(measured.yawDegrees));
+      assert(isnan(measured.absolute.roll) && isnan(measured.absolute.tilt));
       continue;
     }
     Vec3 sum{};
@@ -118,7 +118,7 @@ void verifyInvalidAndGaps() {
   auto accelOnly = sample(109, -3, 4);
   accelOnly.status = SampleStatus::GyroSaturated;
   const auto afterGap = node.update(accelOnly, cal);
-  assert(afterGap.valid() && isnan(afterGap.yawDegrees));
+  assert(afterGap.valid() && isfinite(afterGap.absolute.tilt));
   near(afterGap.absolute.roll, -3);
   near(afterGap.absolute.pitch, 4);
   near(nodeimu::legacyPitch(afterGap), -4);
@@ -126,27 +126,26 @@ void verifyInvalidAndGaps() {
   assert(node.update(sample(1, 2, -1), cal).state == InclinationState::WarmingUp);
 }
 
-void verifyYawAndProtocol() {
+void verifySpatialTiltAndProtocol() {
   nodeimu::TowerInclination node;
-  CalibrationData cal;
-  cal.gyroConfirmed = true;
-  cal.gyroBiasDps = toSensor({.17f, -.21f, .34f});
-  const auto spinning = [&](unsigned n, float yawRate) {
-    auto input = sample(n, 0, 0, {.17f, -.21f, yawRate + .34f});
-    return input;
-  };
+  const CalibrationData cal; // Spatial tilt is available before gyro calibration.
   nodeimu::Inclination measured;
-  unsigned n;
-  for (n = 1; n <= 115; ++n)
-    measured = node.update(spinning(n, n > 15 ? 15.0f : 0.0f), cal);
-  near(measured.yawDegrees, -30);
-  near(measured.absolute.tilt, 0);
+  for (unsigned n = 1; n <= 115; ++n) {
+    measured = node.update(sample(n, 0, 0, {0, 0, 15}), cal);
+    if (measured.valid()) near(measured.absolute.tilt, 0);
+  }
+  assert(measured.valid());
+
+  node.interrupt();
+  for (unsigned n = 1; n <= 20; ++n) measured = node.update(sample(n, 45, 45), cal);
+  near(measured.absolute.tilt, 60);
   using namespace TowerLoRaProtocol;
   DataPacket packet{};
   packet.validFlags = FLAG_BATTERY_VALID;
-  setOrientation(packet, measured.absolute.roll, nodeimu::legacyPitch(measured), measured.yawDegrees);
+  setOrientation(packet, measured.absolute.roll, nodeimu::legacyPitch(measured), measured.absolute.tilt);
   finalize(packet);
-  assert(packet.zCentidegrees == -3000 && (packet.validFlags & FLAG_Z_VALID) != 0 && validate(packet));
+  assert(packet.xCentidegrees == 4500 && packet.yCentidegrees == -4500 && packet.zCentidegrees == 6000);
+  assert((packet.validFlags & FLAG_Z_VALID) && validate(packet));
   assert(sizeof(packet) == 23 && sizeof(AckPacket) == 13 && packet.version == 1);
   PacketParser parser;
   DataPacket decoded{};
@@ -154,7 +153,7 @@ void verifyYawAndProtocol() {
   ParseResult result = ParseResult::NONE;
   for (unsigned i = 0; i < sizeof(packet); ++i)
     result = parser.push(reinterpret_cast<const uint8_t*>(&packet)[i], decoded, ack);
-  assert(result == ParseResult::DATA && decoded.zCentidegrees == -3000);
+  assert(result == ParseResult::DATA && decoded.zCentidegrees == 6000);
   AckPacket reply{};
   reply.nodeId = 1;
   reply.messageId = 7;
@@ -164,27 +163,28 @@ void verifyYawAndProtocol() {
     result = parser.push(reinterpret_cast<const uint8_t*>(&reply)[i], decoded, ack);
   assert(result == ParseResult::ACK && validate(ack) && ack.nodeId == 1 && ack.messageId == 7);
 
-  auto missing = spinning(116, 15);
-  missing.status = SampleStatus::I2cError;
-  assert(isnan(node.update(missing, cal).yawDegrees));
-  near(node.update(spinning(117, 15), cal).yawDegrees, -30);
-  for (n = 118; n < 126; ++n) assert(isfinite(node.update(spinning(n, 15), cal).yawDegrees));
-  near(node.update(spinning(126, 15), cal).yawDegrees, -32.7f);
-  for (n = 150; n < 159; ++n) assert(isnan(node.update(spinning(n, 0), cal).yawDegrees));
-  near(node.update(spinning(159, 0), cal).yawDegrees, 0);
+  node.interrupt();
+  for (unsigned n = 1; n <= 20; ++n) measured = node.update(sample(n, 0, 90), cal);
+  assert(measured.valid() && isnan(measured.absolute.roll));
+  near(measured.absolute.tilt, 90);
+  setOrientation(packet, measured.absolute.roll, nodeimu::legacyPitch(measured), measured.absolute.tilt);
+  assert(packet.yCentidegrees == -9000 && packet.zCentidegrees == 9000);
+  assert((packet.validFlags & FLAG_Z_VALID) && !(packet.validFlags & FLAG_X_VALID));
 
   node.interrupt();
-  for (n = 1; n <= 20; ++n) measured = node.update(sample(n, 0, 90), cal);
-  assert(measured.valid() && isnan(measured.absolute.roll) && isnan(measured.yawDegrees));
-  near(measured.absolute.tilt, 90);
-  setOrientation(packet, measured.absolute.roll, nodeimu::legacyPitch(measured), measured.yawDegrees);
-  assert(packet.yCentidegrees == -9000 && packet.zCentidegrees == 0 && !(packet.validFlags & FLAG_Z_VALID));
+  for (unsigned n = 1; n <= 20; ++n) measured = node.update(sample(n, 180, 0), cal);
+  near(measured.absolute.tilt, 180);
+  setOrientation(packet, measured.absolute.roll, nodeimu::legacyPitch(measured), measured.absolute.tilt);
+  assert(packet.zCentidegrees == 18000 && (packet.validFlags & FLAG_Z_VALID));
+
+  setOrientation(packet, 0, 0, -1);
+  assert(!(packet.validFlags & FLAG_Z_VALID));
 }
 } // namespace
 
 int main() {
   verifyKalmanThenAverage();
   verifyInvalidAndGaps();
-  verifyYawAndProtocol();
-  std::puts("Kalman then vector average, window recovery, wrapping and LoRa v1 yaw passed");
+  verifySpatialTiltAndProtocol();
+  std::puts("Kalman then vector average, window recovery, wrapping and LoRa v1 spatial tilt passed");
 }

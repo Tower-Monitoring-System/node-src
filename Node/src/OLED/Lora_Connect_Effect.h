@@ -85,7 +85,7 @@ private:
   void drawWavePair(int16_t centerX, int16_t centerY, uint8_t radius);
   void drawStateMark();
   void drawDataRows();
-  void drawAngleRow(char axis, int16_t y, int16_t valueX100, bool valid);
+  void drawAngleRow(const char *label, int16_t y, int16_t valueX100, bool valid);
   void drawTemperatureRow(int16_t y);
   uint8_t activeWaveCount() const;
   uint8_t batteryPercent() const;

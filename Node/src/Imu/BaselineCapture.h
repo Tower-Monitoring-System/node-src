@@ -19,7 +19,7 @@ struct BaselineSettings {
 };
 
 struct BaselineRecord {
-  imu::Angles angles; // X roll, Y legacy pitch, Z gyro-relative yaw.
+  imu::Angles angles; // X roll, Y legacy pitch, Z absolute spatial tilt.
   uint32_t samples = 0;
   uint32_t frame = 0;
 };
@@ -65,7 +65,6 @@ class BaselineCapture {
   BaselineRecord saved_, pending_;
   Evidence stability_, capture_;
   imu::Vec3 stableAnchor_, captureAnchor_, gravitySum_;
-  float yawSin_ = 0, yawCos_ = 0;
   int64_t lastSeenUs_ = -1, lastGoodUs_ = -1, deadline_ = 0, firstCollectedUs_ = -1;
   uint32_t lastSequence_ = 0;
   bool ready_ = false;

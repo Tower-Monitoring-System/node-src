@@ -54,19 +54,6 @@ Vec3 gravityVector(Angles angles) {
   return {-sinf(pitch), sinf(roll) * cosPitch, cosf(roll) * cosPitch};
 }
 
-Vec3 rotateGravity(Vec3 gravity, Vec3 bodyRateDps, float seconds) {
-  const float speed = magnitude(bodyRateDps);
-  if (seconds == 0 || speed == 0) return gravity;
-  const float halfAngle = -0.5f * seconds * speed / kDegreesPerRadian;
-  // Body coordinates rotate opposite the gyroscope's rotation in space.
-  const Vec3 q = scale(bodyRateDps, sinf(halfAngle) / speed);
-  const Vec3 t = scale(cross(q, gravity), 2.0f);
-  const Vec3 delta = cross(q, t);
-  const float w = cosf(halfAngle);
-  return normalized({gravity.x + w * t.x + delta.x, gravity.y + w * t.y + delta.y,
-                     gravity.z + w * t.z + delta.z});
-}
-
 Vec3 blendDirections(Vec3 from, Vec3 to, float weight) {
   if (weight == 0) return from;
   if (weight == 1) return to;

@@ -107,7 +107,7 @@ void onRelease(unsigned slot) {
   if (slot == 25) {
     assert(test::display.awake && test::display.frames > 0);
     assert(data.orientationValid && fabsf(test::display.x - 5) < .02f);
-    assert(fabsf(test::display.y - 2) < .02f && isnan(test::display.z));
+    assert(fabsf(test::display.y - 2) < .02f && fabsf(test::display.z - 5.384f) < .02f);
     assert(data.temperatureValid && fabsf(test::display.temperature - 33.52f) < .02f);
     assert(digitalRead(OVERHEAT_RELAY_PIN) == LOW);
   }

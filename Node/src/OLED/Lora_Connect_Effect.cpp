@@ -487,9 +487,9 @@ void Lora_Connect_Effect::drawDataRows() {
   _display.setCursor(DATA_X, 12);
   _display.print(line);
 
-  drawAngleRow('X', 21, _anglesX100[0], _angleValid[0]);
-  drawAngleRow('Y', 30, _anglesX100[1], _angleValid[1]);
-  drawAngleRow('Z', 39, _anglesX100[2], _angleValid[2]);
+  drawAngleRow("X", 21, _anglesX100[0], _angleValid[0]);
+  drawAngleRow("Y", 30, _anglesX100[1], _angleValid[1]);
+  drawAngleRow("Tilt", 39, _anglesX100[2], _angleValid[2]);
 
   _display.setCursor(DATA_X, 48);
   if (_batteryValid) {
@@ -504,12 +504,12 @@ void Lora_Connect_Effect::drawDataRows() {
   drawTemperatureRow(57);
 }
 
-void Lora_Connect_Effect::drawAngleRow(char axis, int16_t y,
+void Lora_Connect_Effect::drawAngleRow(const char *label, int16_t y,
                                        int16_t valueX100, bool valid) {
   char line[15];
   _display.setCursor(DATA_X, y);
   if (!valid) {
-    snprintf(line, sizeof(line), "%c: --.--", axis);
+    snprintf(line, sizeof(line), "%s: --.--", label);
     _display.print(line);
     return;
   }
@@ -517,7 +517,7 @@ void Lora_Connect_Effect::drawAngleRow(char axis, int16_t y,
   const bool negative = valueX100 < 0;
   const uint16_t magnitude = static_cast<uint16_t>(
       negative ? -static_cast<int32_t>(valueX100) : valueX100);
-  snprintf(line, sizeof(line), "%c:%c%u.%02u", axis,
+  snprintf(line, sizeof(line), "%s:%c%u.%02u", label,
            negative ? '-' : '+', static_cast<unsigned>(magnitude / 100U),
            static_cast<unsigned>(magnitude % 100U));
   _display.print(line);

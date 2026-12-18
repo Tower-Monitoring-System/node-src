@@ -175,7 +175,7 @@ void TowerSensors::updateMpu() {
 
   _data.angleXDegrees = _data.orientationValid ? tilt.absolute.roll : NAN;
   _data.angleYDegrees = _data.orientationValid ? nodeimu::legacyPitch(tilt) : NAN;
-  _data.angleZDegrees = _data.orientationValid ? tilt.yawDegrees : NAN;
+  _data.angleZDegrees = _data.orientationValid ? tilt.absolute.tilt : NAN;
 }
 
 void TowerSensors::serviceImuConsole() {

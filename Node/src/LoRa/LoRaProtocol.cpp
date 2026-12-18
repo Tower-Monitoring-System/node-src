@@ -29,7 +29,7 @@ uint16_t crc16Ccitt(const uint8_t *data, size_t length) {
   return crc;
 }
 
-void setOrientation(DataPacket &packet, float roll, float pitch, float yaw) {
+void setOrientation(DataPacket &packet, float roll, float pitch, float spatialTilt) {
   const auto centidegrees = [](float angle) {
     return static_cast<int16_t>(lroundf(100 * fmaxf(-180, fminf(180, angle))));
   };
@@ -43,8 +43,8 @@ void setOrientation(DataPacket &packet, float roll, float pitch, float yaw) {
     packet.yCentidegrees = centidegrees(pitch);
     packet.validFlags |= FLAG_Y_VALID;
   }
-  if (isfinite(yaw)) {
-    packet.zCentidegrees = centidegrees(yaw);
+  if (isfinite(spatialTilt) && spatialTilt >= 0 && spatialTilt <= 180.001f) {
+    packet.zCentidegrees = centidegrees(spatialTilt);
     packet.validFlags |= FLAG_Z_VALID;
   }
   if (packet.validFlags & (FLAG_X_VALID | FLAG_Y_VALID | FLAG_Z_VALID))

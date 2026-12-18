@@ -6,7 +6,7 @@
 namespace nodeimu {
 namespace {
 constexpr char kNamespace[] = "node-baseline", kKey[] = "pose";
-constexpr uint32_t kVersion = 1, kConfirmed = 1;
+constexpr uint32_t kLegacyVersion = 1, kVersion = 2, kConfirmed = 1;
 
 struct Record {
   uint32_t version, confirmed;
@@ -29,7 +29,8 @@ uint32_t crc(const Record& record) {
 bool validAngle(float angle) { return isfinite(angle) && fabsf(angle) <= 180.001f; }
 
 bool valid(const BaselineRecord& pose) {
-  return pose.samples && validAngle(pose.angles.roll) && validAngle(pose.angles.pitch) && validAngle(pose.angles.tilt);
+  return pose.samples && validAngle(pose.angles.roll) && validAngle(pose.angles.pitch) &&
+         validAngle(pose.angles.tilt) && pose.angles.tilt >= 0;
 }
 } // namespace
 
@@ -58,9 +59,22 @@ bool readBaseline(BaselineRecord& result) {
   Preferences nvs;
   Record record{};
   if (!nvs.begin(kNamespace, true) || nvs.getBytesLength(kKey) != sizeof(record) ||
-      nvs.getBytes(kKey, &record, sizeof(record)) != sizeof(record) || record.version != kVersion ||
-      record.confirmed != kConfirmed || !valid(record.pose) || crc(record) != record.checksum) return false;
-  result = record.pose;
+      nvs.getBytes(kKey, &record, sizeof(record)) != sizeof(record) ||
+      record.confirmed != kConfirmed || crc(record) != record.checksum) return false;
+  auto pose = record.pose;
+  if (record.version == kLegacyVersion && validAngle(pose.angles.roll) &&
+      validAngle(pose.angles.pitch) && validAngle(pose.angles.tilt)) {
+    // Legacy pitch folds past 90 degrees when inverted. The pitch magnitude
+    // and roll recover the gravity direction's inclination without the old Z.
+    const float legacyPitchMagnitude = fabsf(pose.angles.pitch);
+    const float pitch = legacyPitchMagnitude > 90.0f ? 180.0f - legacyPitchMagnitude : legacyPitchMagnitude;
+    const auto gravity = imu::tilt::gravityVector({pose.angles.roll, pitch, NAN});
+    pose.angles.tilt = imu::tilt::fromGravity(gravity).tilt;
+  } else if (record.version != kVersion) {
+    return false;
+  }
+  if (!valid(pose)) return false;
+  result = pose;
   return true;
 }
 

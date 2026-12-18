@@ -91,7 +91,7 @@ static_assert(BATTERY_SAMPLE_COUNT >
 }  // namespace TowerSensorConfig
 
 struct TowerSensorData {
-  // OLED and LoRa v1 orientation. Z is gyro-relative yaw.
+  // OLED and LoRa v1 orientation. Z is absolute spatial tilt.
   float angleXDegrees;
   float angleYDegrees;
   float angleZDegrees;

@@ -3,6 +3,7 @@
 #include <Preferences.h>
 #include <cassert>
 #include <cstdio>
+#include <cstring>
 
 using namespace nodeimu;
 using imu::SampleStatus;
@@ -19,7 +20,7 @@ struct Fixture {
     cal.gyroConfirmed = true;
     angle.absolute = {179.99f, -3, NAN};
     angle.gravity = imu::tilt::gravityVector(angle.absolute);
-    angle.yawDegrees = 179.9f;
+    angle.absolute = imu::tilt::fromGravity(angle.gravity);
     angle.state = InclinationState::Ready;
     sample.status = SampleStatus::Valid;
     const auto g = angle.gravity;
@@ -50,7 +51,6 @@ void testCaptureAndStore() {
   f.start();
 
   for (int i = 0; i < 10; ++i) {
-    f.angle.yawDegrees = i % 2 ? -179.9f : 179.9f;
     const float alternateRoll = i % 2 ? -179.99f : 179.99f;
     f.angle.gravity = imu::tilt::gravityVector({alternateRoll, -3, NAN});
     f.angle.absolute = imu::tilt::fromGravity(f.angle.gravity);
@@ -64,11 +64,30 @@ void testCaptureAndStore() {
   assert(f.view().state == BaselineState::Saving && !f.view().confirmed);
   assert(fabsf(fabsf(record.angles.roll) - 180) < .002f);
   assert(fabsf(record.angles.pitch - 177) < .002f);
-  assert(fabsf(fabsf(record.angles.tilt) - 180) < .002f);
+  assert(fabsf(record.angles.tilt - 177) < .002f);
   assert(writeBaseline(record));
   f.capture.finishWrite(true);
   assert(f.view().state == BaselineState::Complete && f.view().confirmed);
   assert(mock::nvsWrites == 1 && f.view().saved.samples == 10);
+  auto& stored = mock::nvs.at("node-baseline/pose");
+  const auto current = stored;
+  assert(stored.size() == 32 && stored[0] == 2);
+  stored[0] = 1;
+  const float oldAzimuth = -45.0f;
+  memcpy(stored.data() + 16, &oldAzimuth, sizeof(oldAzimuth));
+  uint32_t crc = 0xffffffffu;
+  for (size_t i = 0; i < stored.size() - sizeof(crc); ++i) {
+    crc ^= stored[i];
+    for (unsigned bit = 0; bit < 8; ++bit)
+      crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+  }
+  crc = ~crc;
+  memcpy(stored.data() + 28, &crc, sizeof(crc));
+  BaselineRecord migrated;
+  assert(readBaseline(migrated) && migrated.samples == record.samples && migrated.frame == frame);
+  assert(migrated.angles.roll == record.angles.roll && migrated.angles.pitch == record.angles.pitch);
+  assert(fabsf(migrated.angles.tilt - 177) < .002f && mock::nvsWrites == 1);
+  stored = current;
 
   Fixture boot;
   BaselineRecord recovered;
@@ -134,7 +153,7 @@ void testRejection() {
 
 MpuSampler sampler(Wire, 0x68);
 bool savingSeen = false;
-float beforeRoll = 0, beforeYaw = 0;
+float beforeRoll = 0, beforeTilt = 0;
 void sampleSlot(unsigned n) {
   Snapshot s;
   sampler.snapshot(s);
@@ -150,7 +169,7 @@ void sampleSlot(unsigned n) {
   if (n == 2150) {
     assert(s.baseline.ready && s.gyroConfirmed && s.baseline.target == 1500);
     beforeRoll = s.inclination.absolute.roll;
-    beforeYaw = s.inclination.yawDegrees;
+    beforeTilt = s.inclination.absolute.tilt;
     assert(sampler.requestMaintenance(MaintenanceCommand::Baseline));
   }
   if (n == 2160) {
@@ -171,7 +190,7 @@ void sampleSlot(unsigned n) {
   assert(n < 3800);
   if (s.baseline.state == BaselineState::Complete) {
     assert(savingSeen && s.baseline.confirmed && s.baseline.saved.samples == 1500);
-    assert(beforeRoll == s.inclination.absolute.roll && beforeYaw == s.inclination.yawDegrees);
+    assert(beforeRoll == s.inclination.absolute.roll && beforeTilt == s.inclination.absolute.tilt);
     assert(s.baseline.saved.angles.roll > 4 && s.baseline.saved.angles.roll < 6);
     throw mock::EndSimulation{};
   }

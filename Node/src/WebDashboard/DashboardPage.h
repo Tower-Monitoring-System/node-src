@@ -35,8 +35,11 @@ button:disabled{opacity:.52;cursor:default}
 .chartHead{justify-content:space-between}.chartHead h2{margin:0}.chartHead select{width:auto}
 .legend label{cursor:pointer}.x{color:var(--x)}.y{color:var(--y)}.z{color:var(--z)}
 canvas{width:100%;height:clamp(185px,29vw,340px);display:block}
-textarea{display:block;width:100%;margin-top:8px;padding:8px;border:1px solid #b9c8cd;border-radius:5px;font:13px monospace;color:var(--ink)}
-textarea[hidden]{display:none}
+#calibrate{display:inline-flex;align-items:center;justify-content:center;gap:8px}
+.spinner{width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:spin .75s linear infinite}
+.spinner[hidden]{display:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.spinner{animation:none}}
 progress{width:min(100%,320px);height:12px;accent-color:var(--accent)}
 .baseline-values{margin:10px 0;display:grid;gap:10px;grid-template-columns:repeat(3,minmax(0,1fr))}
 .baseline-values strong{display:block;margin-top:4px}
@@ -51,12 +54,14 @@ progress{width:min(100%,320px);height:12px;accent-color:var(--accent)}
 <div class="cards" aria-label="Live measurements">
   <div class="card"><small>Roll X (°)</small><strong id="roll">—</strong></div>
   <div class="card"><small>Pitch Y (°)</small><strong id="pitch">—</strong></div>
-  <div class="card"><small>Yaw Z (°)</small><strong id="yaw">—</strong></div>
+  <div class="card"><small>Spatial Tilt Z (°)</small><strong id="spatialTilt">—</strong></div>
 </div>
 <section class="controls">
   <h2>Measurement controls</h2>
   <div class="toolbar">
-    <button id="calibrate" type="button" data-action="calibrate" disabled>Calibrate</button>
+    <button id="calibrate" type="button" data-action="calibrate" aria-busy="false" disabled>
+      <span id="calibrateSpinner" class="spinner" aria-hidden="true" hidden></span><span id="calibrateLabel">Calibrate</span>
+    </button>
     <button id="setBase" class="primary" type="button" data-action="baseline" disabled>Set baseline</button>
     <button id="cancel" type="button" data-action="cancel" disabled>Cancel</button>
   </div>
@@ -67,15 +72,13 @@ progress{width:min(100%,320px);height:12px;accent-color:var(--accent)}
   <div class="baseline-values">
     <div><small>Baseline X (°)</small><strong id="baseX">—</strong></div>
     <div><small>Baseline Y (°)</small><strong id="baseY">—</strong></div>
-    <div><small>Baseline Z (°)</small><strong id="baseZ">—</strong></div>
+    <div><small>Baseline Z · Spatial Tilt (°)</small><strong id="baseZ">—</strong></div>
   </div>
   <p id="baselineState" role="status">Baseline unset</p>
   <div class="toolbar">
     <progress id="progress" max="1500" value="0" aria-label="Baseline capture progress"></progress>
     <span id="samples" class="muted">0 / 1500 valid samples</span>
-    <button type="button" id="copy" disabled>Copy Apps Script values</button>
   </div>
-  <textarea id="manualCopy" aria-label="Apps Script values" readonly hidden rows="3"></textarea>
 </section>
 <section>
   <div class="chartHead"><h2>Live chart</h2>
@@ -85,9 +88,9 @@ progress{width:min(100%,320px);height:12px;accent-color:var(--accent)}
   <div class="legend">
     <label class="x"><input type="checkbox" data-line="0" checked> Roll X</label>
     <label class="y"><input type="checkbox" data-line="1" checked> Pitch Y</label>
-    <label class="z"><input type="checkbox" data-line="2" checked> Yaw Z</label>
+    <label class="z"><input type="checkbox" data-line="2" checked> Spatial Tilt Z</label>
   </div>
-  <canvas id="chart" role="img" aria-label="Roll, pitch and yaw in degrees over the last 60 seconds"></canvas>
+  <canvas id="chart" role="img" aria-label="Roll, pitch and spatial tilt in degrees over the last 60 seconds"></canvas>
 </section>
 </main>
 <script>
@@ -100,7 +103,7 @@ const visibility = [true,true,true], colors = ['#087a70','#ad571c','#255a9c'];
 const decimals = 3, viewSeconds = 60;
 const format = (value) => Number.isFinite(value) ? value.toFixed(decimals) : '—';
 let cursor = 0, count = 0, lastSeq = null, lastUs = 0, transportEpoch = 0;
-let logging = true, busy = false, latest = null;
+let logging = true, latest = null, pendingAction = null, calibrationStartsBy = 0;
 
 function resetChart() { cursor = count = 0; lastSeq = null; draw(); }
 function point(s) {
@@ -160,20 +163,26 @@ function draw() {
 }
 
 function buttons() {
-  $('calibrate').disabled = busy || !latest?.canCalibrate;
-  $('setBase').disabled = busy || !latest?.canBaseline;
-  $('cancel').disabled = busy || !latest?.fresh ||
-    !(latest.calibrating || (latest.baseline.active && latest.baseline.state !== 'Saving'));
+  const calibrating = pendingAction === 'calibrate' || (latest?.fresh && latest.calibrating) ||
+    performance.now() < calibrationStartsBy;
+  $('calibrateSpinner').hidden = !calibrating;
+  text('calibrateLabel',calibrating ? 'Calibrating…' : 'Calibrate');
+  $('calibrate').setAttribute('aria-busy',String(Boolean(calibrating)));
+  $('calibrate').disabled = Boolean(pendingAction || calibrating || !latest?.canCalibrate);
+  $('setBase').disabled = Boolean(pendingAction || calibrating || !latest?.canBaseline);
+  $('cancel').disabled = Boolean(pendingAction || !latest?.fresh ||
+    !(latest.calibrating || (latest.baseline.active && latest.baseline.state !== 'Saving')));
 }
 function render(s) {
   latest = s;
+  if (s.fresh && s.calibrating) calibrationStartsBy = 0;
   const b = s.baseline;
   text('status', !s.fresh ? 'Data stale' : s.connected ? 'MPU6050 connected' : 'MPU6050 offline');
   const state = b.active ? b.state : s.calibrating ? 'Calibrating gyro' :
     !s.gyro ? 'Gyro unconfirmed' : s.canBaseline ? 'Ready' : 'Waiting for stability';
   text('state', s.connected ? state : 'Measurement unavailable');
   $('state').classList.toggle('ready', s.canBaseline);
-  ['roll','pitch','yaw'].forEach((id,i) => text(id,format(s.live[i])));
+  ['roll','pitch','spatialTilt'].forEach((id,i) => text(id,format(s.live[i])));
   ['baseX','baseY','baseZ'].forEach((id,i) => text(id,format(b.angles[i])));
   const saved = b.confirmed ? 'Confirmed · ' + b.savedSamples + ' samples' :
     b.savedSamples ? 'Reconfirm after calibration or axis change' : 'Baseline unset';
@@ -181,11 +190,6 @@ function render(s) {
   $('progress').max = b.target || 1500;
   $('progress').value = b.collected;
   text('samples', b.collected + ' / ' + (b.target || 1500) + ' valid samples');
-  const copyOK = b.confirmed && b.angles.slice(0,2).every(Number.isFinite);
-  $('copy').disabled = !copyOK;
-  $('manualCopy').value = copyOK ?
-    'ALERT_INITIAL_X=' + b.angles[0] + '\nALERT_INITIAL_Y=' + b.angles[1] + '\nALERT_BASELINE_CONFIRMED=true' : '';
-  if (!copyOK) $('manualCopy').hidden = true;
   if (s.fresh && s.timeUs < lastUs) resetChart();
   if (!s.fresh || !s.connected) transportEpoch++;
   if (logging && s.fresh && s.connected && s.seq !== lastSeq) {
@@ -208,37 +212,28 @@ async function poll() {
     if (!response.ok) throw Error();
     render(response.body);
   } catch {
-    latest = null; transportEpoch++;
+    latest = null; calibrationStartsBy = 0; transportEpoch++;
     text('status','Connection lost'); text('state','Measurement unavailable');
     $('state').classList.remove('ready');
-    ['roll','pitch','yaw'].forEach(id => text(id,'—'));
+    ['roll','pitch','spatialTilt'].forEach(id => text(id,'—'));
     buttons();
   } finally { setTimeout(poll,125); }
 }
 async function command(action) {
-  if (busy) return;
-  busy = true; buttons();
+  if (pendingAction) return;
+  pendingAction = action; buttons();
   try {
     const response = await request('/api/control?action=' + action,
       {method:'POST',headers:{'X-Monitor-Control':'1'}});
+    if (action === 'calibrate' && response.ok && !latest?.calibrating)
+      calibrationStartsBy = performance.now() + 1500;
     text('event',response.body.message);
   } catch { text('event','Request failed'); }
-  finally { busy = false; buttons(); }
+  finally { pendingAction = null; buttons(); }
 }
 document.querySelectorAll('[data-action]').forEach(b => {
   b.onclick = () => command(b.dataset.action);
 });
-$('copy').onclick = async () => {
-  const area = $('manualCopy');
-  if (!area.value) return;
-  if (navigator.clipboard && window.isSecureContext) {
-    try { await navigator.clipboard.writeText(area.value); text('event','Copied'); return; }
-    catch {}
-  }
-  area.hidden = false;
-  area.focus(); area.select(); area.setSelectionRange(0,area.value.length);
-  text('event','Values selected for manual copy');
-};
 $('logging').onclick = () => {
   logging = !logging;
   text('logging',logging ? 'Pause chart' : 'Resume chart');

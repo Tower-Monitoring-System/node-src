@@ -337,7 +337,7 @@ void NodeLoRaManager::prepareSnapshot(const TowerSensorData &sensorData) {
   if (sensorData.orientationValid) {
     setOrientation(_currentPacket, sensorData.angleXDegrees, sensorData.angleYDegrees,
                    sensorData.angleZDegrees);
-    orientationSource = "MPU6050_REL_YAW";
+    orientationSource = "MPU6050_SPATIAL_TILT";
   }
 
   if (sensorData.temperatureValid &&

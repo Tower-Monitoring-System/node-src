@@ -76,10 +76,8 @@ int run(bool legacy) {
       ++samples;
       totalUs += elapsed;
       if (elapsed > maxUs) maxUs = elapsed;
-      const float yaw = measured.valid() ? measured.yawDegrees : NAN;
-      std::printf("%u,%.9g,%.9g,%.9g,%.9g", seq, measured.absolute.roll, measured.absolute.pitch,
-                  measured.absolute.tilt, yaw);
-      std::putchar('\n');
+      std::printf("%u,%.9g,%.9g,%.9g\n", seq, measured.absolute.roll, measured.absolute.pitch,
+                  measured.absolute.tilt);
     }
     lastPhase = phase;
   }

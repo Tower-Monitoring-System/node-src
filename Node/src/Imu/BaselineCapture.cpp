@@ -4,9 +4,8 @@ namespace nodeimu {
 namespace {
 using imu::Vec3;
 constexpr int64_t kMaxSampleAgeUs = 100000;
-// Two consecutive missing gyro readings can rebase the local yaw estimator.
+// Require recent motion evidence even when the live tilt can recover across a gap.
 constexpr int64_t kMaxCaptureGapUs = 50000;
-constexpr float kRad = 0.017453292519943295f;
 constexpr imu::tilt::Mounting kMounting{config::kMountingX, config::kMountingY, config::kMountingZ};
 
 Vec3 subtract(Vec3 v, Vec3 w) { return {v.x - w.x, v.y - w.y, v.z - w.z}; }
@@ -56,7 +55,6 @@ bool BaselineCapture::start(int64_t now, bool available) {
   deadline_ = now + settings_.timeoutUs;
   firstCollectedUs_ = -1;
   gravitySum_ = {};
-  yawSin_ = yawCos_ = 0;
   return true;
 }
 
@@ -108,8 +106,8 @@ void BaselineCapture::observe(const imu::Sample& sample, const Inclination& filt
     reject(BaselineState::Motion);
     return;
   }
-  if (!filtered.valid() || !isfinite(filtered.yawDegrees) || !isfinite(filtered.absolute.roll) || !isfinite(filtered.absolute.pitch) ||
-      !imu::tilt::hasDirection(filtered.gravity)) {
+  if (!filtered.valid() || !isfinite(filtered.absolute.roll) || !isfinite(filtered.absolute.pitch) ||
+      !isfinite(filtered.absolute.tilt) || !imu::tilt::hasDirection(filtered.gravity)) {
     reject(BaselineState::InvalidSample);
     return;
   }
@@ -141,8 +139,6 @@ void BaselineCapture::observe(const imu::Sample& sample, const Inclination& filt
   gravitySum_.x += filtered.gravity.x;
   gravitySum_.y += filtered.gravity.y;
   gravitySum_.z += filtered.gravity.z;
-  yawSin_ += sinf(filtered.yawDegrees * kRad);
-  yawCos_ += cosf(filtered.yawDegrees * kRad);
   if (capture_.count % settings_.stableSamples == 0 && !capture_.quiet(settings_)) {
     reject(BaselineState::Motion);
     return;
@@ -157,11 +153,11 @@ bool BaselineCapture::takeWrite(uint32_t frame, BaselineRecord& record) {
   Inclination reference;
   reference.gravity = imu::tilt::normalized(gravitySum_);
   reference.absolute = imu::tilt::fromGravity(reference.gravity);
-  if (!capture_.quiet(settings_) || hypotf(yawSin_, yawCos_) < 0.99f * capture_.count) {
+  if (!capture_.quiet(settings_)) {
     reject(BaselineState::Motion);
     return false;
   }
-  const imu::Angles angles{reference.absolute.roll, legacyPitch(reference), atan2f(yawSin_, yawCos_) / kRad};
+  const imu::Angles angles{reference.absolute.roll, legacyPitch(reference), reference.absolute.tilt};
   if (!isfinite(angles.roll) || !isfinite(angles.pitch) || !isfinite(angles.tilt)) {
     reject(BaselineState::InvalidSample);
     return false;
