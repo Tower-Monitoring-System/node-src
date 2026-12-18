@@ -31,7 +31,7 @@ constexpr float kMovingAverageMinResultant = 0.10f;
 constexpr float kAlertThresholdDeg = 0.30f;
 constexpr float kGravityToleranceG = 0.10f;
 // Signed sensor axes expressed in enclosure X, Y, Z. Verify on the assembled Node.
-constexpr int8_t kMountingX = 1, kMountingY = 2, kMountingZ = 3;
+constexpr int8_t kMountingX = 1, kMountingY = -2, kMountingZ = -3;
 constexpr unsigned kCalibrationSamples = 2000;
 constexpr int64_t kCalibrationTimeoutUs = 120000000;
 constexpr unsigned kCalibrationMotionWindow = 50;
