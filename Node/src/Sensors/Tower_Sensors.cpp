@@ -104,13 +104,26 @@ bool TowerSensors::begin(int8_t mpuSdaPin, int8_t mpuSclPin,
 
 void TowerSensors::update(uint32_t now) {
   updateMpu();
-  updateBattery(now);
-  // LM35 va Battery co attenuation rieng tung pin, nen khong can dung LM35
-  // trong cua so do Battery. Hai phep doc van dien ra tuan tu trong loop.
-  updateLm35(now);
+  if (!_adc2Suspended) {
+    updateBattery(now);
+    updateLm35(now);
+  }
   _mpu.serviceStorage();
   serviceImuConsole();
   serviceMountTrace(now);
+}
+
+void TowerSensors::suspendAdc2(bool suspend, uint32_t now) {
+  if (suspend == _adc2Suspended) return;
+  _adc2Suspended = suspend;
+  if (_batteryState != BatteryState::IDLE) abortBatteryMeasurement(now);
+  _data.batteryValid = false;
+  _data.temperatureValid = false;
+  _data.temperatureCelsius = NAN;
+  _lm35SampleCount = 0;
+  _temperatureFilterInitialized = false;
+  _lm35WarmupSamplesRemaining = TowerSensorConfig::LM35_WARMUP_SAMPLE_COUNT;
+  _lastLm35SampleAt = _lastLm35ValidAt = now;
 }
 
 const TowerSensorData &TowerSensors::data() const { return _data; }
@@ -119,7 +132,7 @@ bool TowerSensors::isMpuReady() const { return _mpuReady; }
 
 TowerSensors::BatteryRequestId TowerSensors::requestBatteryMeasurement(
     uint32_t now) {
-  if (_batteryState != BatteryState::IDLE) {
+  if (_adc2Suspended || _batteryState != BatteryState::IDLE) {
     return INVALID_BATTERY_REQUEST_ID;
   }
 

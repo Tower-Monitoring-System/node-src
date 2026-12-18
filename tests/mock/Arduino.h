@@ -15,6 +15,7 @@ constexpr uint8_t ADC_0db = 0, ADC_11db = 3;
 namespace mock {
 inline uint8_t pinLevel[40]{};
 inline uint32_t adcMilliVolts[40]{};
+inline unsigned adcReads = 0;
 inline std::string serialInput, serialOutput;
 inline size_t serialCursor = 0;
 }
@@ -24,7 +25,7 @@ inline int digitalRead(uint8_t pin) { return mock::pinLevel[pin]; }
 inline void digitalWrite(uint8_t pin, uint8_t level) { mock::pinLevel[pin] = level; }
 inline void analogReadResolution(uint8_t) {}
 inline void analogSetPinAttenuation(uint8_t, uint8_t) {}
-inline uint16_t analogRead(uint8_t) { return 512; }
+inline uint16_t analogRead(uint8_t) { ++mock::adcReads; return 512; }
 inline uint32_t analogReadMilliVolts(uint8_t pin) { return mock::adcMilliVolts[pin]; }
 inline uint32_t millis() { return mock::clockMs; }
 inline void yield() {}

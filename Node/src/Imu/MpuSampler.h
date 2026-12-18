@@ -6,19 +6,23 @@
 #include <atomic>
 #include <optional>
 #include "MPU6050Driver/MPU6050Driver.h"
+#include "BaselineCapture.h"
 #include "TowerInclination.h"
 
 namespace nodeimu {
+enum class MaintenanceCommand : uint8_t { Calibrate, Baseline, Cancel };
 enum class CommandState : uint8_t { Idle, Saving, Saved, StorageError, Unchanged };
 
 struct Snapshot {
   Inclination inclination;
   int64_t timeUs = 0;
-  uint32_t skippedSlots = 0;
+  uint32_t skippedSlots = 0, sequence = 0;
   imu::SampleStatus sampleStatus = imu::SampleStatus::Offline;
   imu::CalibrationState calibration = imu::CalibrationState::Idle;
   CommandState command = CommandState::Idle;
   bool connected = false, accelConfirmed = false, gyroConfirmed = false;
+  bool calibrating = false, canCalibrate = false;
+  BaselineView baseline;
 };
 
 struct MountReading {
@@ -33,6 +37,8 @@ class MpuSampler {
   bool begin(int8_t sda, int8_t scl);
   bool snapshot(Snapshot& result) const;
   bool requestAccelerometer(imu::AccelCalibration coefficients);
+  bool requestMaintenance(MaintenanceCommand command);
+  void setMaintenance(bool enabled) { maintenance_.store(enabled, std::memory_order_release); }
   void serviceStorage();
   int64_t requestMountReading();
   bool takeMountReading(MountReading& result);
@@ -59,6 +65,10 @@ class MpuSampler {
   std::optional<imu::MPU6050Driver> driver_;
   imu::SensorCalibration calibration_;
   TowerInclination inclination_;
+  BaselineCapture baseline_;
+  uint32_t baselineFrame_ = 0;
+  bool webCalibration_ = false;
+  std::atomic<bool> maintenance_{false};
   Work pending_ = Work::None;
   imu::CalibrationData pendingCalibration_;
   CommandState state_ = CommandState::Idle;
@@ -69,6 +79,9 @@ class MpuSampler {
   Mailbox<imu::AccelCalibration> accelerometerCommands_;
   Mailbox<imu::CalibrationData> calibrationWrites_;
   Mailbox<bool> calibrationResults_;
+  Mailbox<MaintenanceCommand> maintenanceCommands_;
+  Mailbox<BaselineRecord> baselineWrites_;
+  Mailbox<bool> baselineResults_;
   StaticTask_t taskControl_;
   StackType_t stack_[kStackBytes / sizeof(StackType_t)];
 
@@ -76,5 +89,6 @@ class MpuSampler {
   void run();
   void applyStorageResult(int64_t now);
   void queueCalibrationWrite();
+  void updateMaintenance(const imu::Sample& sample, const Inclination& measured, int64_t now);
 };
 } // namespace nodeimu

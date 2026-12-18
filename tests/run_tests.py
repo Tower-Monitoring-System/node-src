@@ -35,15 +35,17 @@ def main():
         directory = Path(temp)
         driver = IMU / "MPU6050Driver/MPU6050Driver.cpp"
         store = IMU / "SensorCalibration/CalibrationStore.cpp"
+        baseline = [IMU / "BaselineCapture.cpp", IMU / "BaselineStore.cpp"]
+        sampler = [IMU / "MpuSampler.cpp", driver, store, *baseline, *pipeline_sources()]
         suites = {
+            "baseline": [TESTS / "test_baseline.cpp", *sampler],
             "persistence": [TESTS / "test_persistence.cpp", store, IMU / "SensorCalibration/SensorCalibration.cpp",
                             IMU / "TiltCalculator/TiltCalculator.cpp", IMU / "SignalStatistics/SignalStatistics.cpp"],
             "mounting": [TESTS / "test_mounting.cpp", IMU / "TiltCalculator/TiltCalculator.cpp"],
             "driver": [TESTS / "test_driver.cpp", driver],
             "inclination": [TESTS / "test_inclination.cpp", *pipeline_sources(), LORA / "LoRaProtocol.cpp"],
-            "scheduler": [TESTS / "test_sampler.cpp", IMU / "MpuSampler.cpp", driver, store, *pipeline_sources()],
-            "node_loop": [TESTS / "test_node_loop.cpp", IMU / "MpuSampler.cpp", driver, store,
-                          IMU.parent / "Sensors/Tower_Sensors.cpp", *pipeline_sources()],
+            "scheduler": [TESTS / "test_sampler.cpp", *sampler],
+            "node_loop": [TESTS / "test_node_loop.cpp", IMU.parent / "Sensors/Tower_Sensors.cpp", *sampler],
         }
         for name, sources in suites.items():
             binary, env = build(cxx, directory, name, sources)

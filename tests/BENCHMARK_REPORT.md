@@ -53,3 +53,9 @@ ESP32 Dev Module, Arduino ESP32 core 3.3.11, all warnings enabled.
 | Static RAM | 32,012 B | 32,316 B |
 
 Host tests cover the diagonal and matrix NVS records, failed writes and CRC, six-face validation through Serial, the I²C driver and sampler, tilt windows, yaw, LoRa v1 packet parsing and the mocked hardware loop. The timing of the resumed transaction, bias over temperature, paired TOPCON accuracy and real Master reception still require hardware measurements.
+
+## Dashboard baseline regression
+
+The baseline and dashboard build was replayed using seed `302055` and the same fixture and models. All scored orientation, recovery, response and yaw metrics equal the recorded `60c2d35` results. For the matrix path across the 65 simulated static postures, roll MAE/RMSE are 0.00426°/0.00564°, pitch 0.00507°/0.00608° and spatial tilt 0.00522°/0.00697°. These results describe simulated absolute measurements.
+
+Host tests also exercise the 1,500-sample capture with 50 Hz sampling, the ±180° boundary, invalid and duplicate samples, motion and timeout, AP cancellation, NVS failure and restore, and unchanged live angles. Chromium checks the UI in desktop and phone-sized viewports with a mocked HTTP API. Actual AP and ADC2 transitions, ESP32 timing, NVS power-loss recovery and LoRa reception still need verification on the unit.

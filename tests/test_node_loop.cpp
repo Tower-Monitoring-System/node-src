@@ -43,10 +43,25 @@ class NodeLoRaManager {
   NodeLoRaStatus status() const { return NodeLoRaStatus::SLEEP; }
 };
 
+#define NODE_MAINTENANCE_DASHBOARD_H
+namespace nodeweb {
+class MaintenanceDashboard {
+ public:
+  MaintenanceDashboard(nodeimu::MpuSampler& sampler, uint16_t) : sampler_(sampler) {}
+  bool start() { active_ = true; sampler_.setMaintenance(true); return true; }
+  void stop() { active_ = false; sampler_.setMaintenance(false); }
+  bool ownsAdc2() const { return active_; }
+ private:
+  nodeimu::MpuSampler& sampler_;
+  bool active_ = false;
+};
+} // namespace nodeweb
+
 #include "../Node/Node.ino"
 
 namespace {
 TowerSensors::BatteryRequestId batteryRequest = TowerSensors::INVALID_BATTERY_REQUEST_ID;
+unsigned pausedAdcReads = 0;
 
 void setAcceleration(float roll, float pitch) {
   const auto gravity = imu::tilt::gravityVector({roll, pitch, NAN});
@@ -59,7 +74,9 @@ void setAcceleration(float roll, float pitch) {
 }
 
 void onRelease(unsigned slot) {
-  if (slot == 20) mock::pinLevel[OLED_BUTTON_PIN] = LOW;
+  if (slot == 20 || slot == 790 || slot == 920) mock::pinLevel[OLED_BUTTON_PIN] = LOW;
+  if (slot == 28 || slot == 900 || slot == 1030) mock::pinLevel[OLED_BUTTON_PIN] = HIGH;
+  if (slot == 790) mock::adcMilliVolts[LM35_PIN] = 384;
   if (slot == 30) {
     batteryRequest = towerSensors.requestBatteryMeasurement(millis());
     assert(batteryRequest != TowerSensors::INVALID_BATTERY_REQUEST_ID);
@@ -120,6 +137,17 @@ void onRelease(unsigned slot) {
     assert(fabsf(stored.accel.crossAxis.yx + .002f) < 1e-6f);
     assert(mock::serialOutput.find(" mat=1\n") != std::string::npos);
     assert(!test::display.awake);
+  }
+  if (slot == 889) assert(!maintenance.ownsAdc2());
+  if (slot == 891) {
+    assert(maintenance.ownsAdc2() && !data.temperatureValid && !data.batteryValid);
+    pausedAdcReads = mock::adcReads;
+    assert(towerSensors.requestBatteryMeasurement(millis()) == TowerSensors::INVALID_BATTERY_REQUEST_ID);
+  }
+  if (slot == 1019) assert(maintenance.ownsAdc2() && mock::adcReads == pausedAdcReads);
+  if (slot == 1050) {
+    assert(!maintenance.ownsAdc2() && mock::adcReads > pausedAdcReads);
+    assert(data.temperatureValid && fabsf(data.temperatureCelsius - 33.52f) < .02f);
     throw mock::EndSimulation{};
   }
 }
@@ -141,6 +169,6 @@ int main() {
     mock::samplingTask(mock::context);
     assert(false);
   } catch (const mock::EndSimulation&) {
-    std::puts("Node loop: mounting trace, ACC6 parsing, OLED, ADC and overtemperature relay passed");
+    std::puts("Node loop: GPIO23 hold, ADC2 pause and restore, OLED, ACC6 and relay passed");
   }
 }

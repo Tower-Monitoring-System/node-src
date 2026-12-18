@@ -126,6 +126,8 @@ public:
   void update(uint32_t now);
 
   const TowerSensorData &data() const;
+  nodeimu::MpuSampler& maintenanceSampler() { return _mpu; }
+  void suspendAdc2(bool suspend, uint32_t now);
   bool isMpuReady() const;
   BatteryRequestId requestBatteryMeasurement(uint32_t now);
   bool isBatteryMeasurementComplete(BatteryRequestId requestId) const;
@@ -153,6 +155,7 @@ private:
   uint8_t _batteryMeasurePin;
   uint8_t _batteryAdcPin;
   bool _mpuReady;
+  bool _adc2Suspended = false;
   TowerSensorData _data;
   char _imuCommand[256]{};
   size_t _imuCommandLength = 0;

@@ -2,6 +2,7 @@
 #include <esp_timer.h>
 #include <type_traits>
 #include "SensorCalibration/CalibrationStore.h"
+#include "BaselineStore.h"
 
 namespace nodeimu {
 namespace {
@@ -18,9 +19,13 @@ static_assert(std::is_trivially_copyable<Snapshot>::value &&
 
 bool MpuSampler::begin(int8_t sda, int8_t scl) {
   if (driver_ || !snapshot_.begin() || !accelerometerCommands_.begin() || !calibrationWrites_.begin() ||
-      !calibrationResults_.begin() || !mountReading_.begin()) return false;
+      !calibrationResults_.begin() || !mountReading_.begin() || !maintenanceCommands_.begin() ||
+      !baselineWrites_.begin() || !baselineResults_.begin()) return false;
   imu::CalibrationData restored;
   if (imu::readCalibration(restored)) calibration_.load(restored);
+  baselineFrame_ = baselineFrame(calibration_.data());
+  BaselineRecord baseline;
+  if (readBaseline(baseline)) baseline_.restore(baseline);
   driver_.emplace(wire_, imu::BusConfig{sda, scl, config::kI2cHz, config::kI2cTimeoutMs,
                                       address_, config::kDlpf, config::kReconnectUs});
   busReady_ = driver_->begin();
@@ -30,7 +35,9 @@ bool MpuSampler::begin(int8_t sda, int8_t scl) {
 }
 
 bool MpuSampler::snapshot(Snapshot& result) const {
-  return snapshot_.peek(result) && esp_timer_get_time() - result.timeUs <= kSnapshotMaxAgeUs;
+  if (!snapshot_.peek(result)) return false;
+  const int64_t age = esp_timer_get_time() - result.timeUs;
+  return age >= 0 && age <= kSnapshotMaxAgeUs;
 }
 
 int64_t MpuSampler::requestMountReading() {
@@ -45,21 +52,38 @@ bool MpuSampler::takeMountReading(MountReading& result) {
 
 bool MpuSampler::requestAccelerometer(imu::AccelCalibration coefficients) {
   Snapshot current;
-  if (snapshot_.peek(current) && current.command == CommandState::Saving) return false;
+  if (snapshot_.peek(current) && (current.command == CommandState::Saving || current.baseline.active()))
+    return false;
   return coefficients.valid() && accelerometerCommands_.send(coefficients);
 }
 
+bool MpuSampler::requestMaintenance(MaintenanceCommand command) {
+  if (!maintenance_.load(std::memory_order_acquire)) return false;
+  Snapshot current;
+  if (command != MaintenanceCommand::Cancel) {
+    if (!snapshot(current) || !current.connected || current.calibrating || current.baseline.active() ||
+        current.command == CommandState::Saving) return false;
+    if (command == MaintenanceCommand::Calibrate && !current.canCalibrate) return false;
+    if (command == MaintenanceCommand::Baseline && !current.baseline.ready) return false;
+  }
+  return maintenanceCommands_.send(command);
+}
+
 void MpuSampler::serviceStorage() {
+  BaselineRecord pose;
+  if (baselineWrites_.take(pose)) baselineResults_.publish(writeBaseline(pose));
   imu::CalibrationData coefficients;
   if (calibrationWrites_.take(coefficients)) calibrationResults_.publish(imu::writeCalibration(coefficients));
 }
 
 void MpuSampler::applyStorageResult(int64_t now) {
   bool saved = false;
+  if (baselineResults_.take(saved)) baseline_.finishWrite(saved);
   if (!calibrationResults_.take(saved)) return;
   if (pending_ == Work::Accelerometer && saved) {
     // A failed write leaves the running coefficients and the filter state intact.
     calibration_.load(pendingCalibration_);
+    baselineFrame_ = baselineFrame(calibration_.data());
     calibration_.start(now);
     inclination_.interrupt();
     gyroDirty_ = false;
@@ -70,7 +94,7 @@ void MpuSampler::applyStorageResult(int64_t now) {
 }
 
 void MpuSampler::queueCalibrationWrite() {
-  if (pending_ != Work::None) return;
+  if (pending_ != Work::None || baseline_.active()) return;
   imu::AccelCalibration requested;
   if (accelerometerCommands_.take(requested)) {
     const auto& cal = calibration_.data();
@@ -91,6 +115,39 @@ void MpuSampler::queueCalibrationWrite() {
     gyroDirty_ = false;
     calibrationWrites_.publish(calibration_.forStorage());
   }
+}
+
+void MpuSampler::updateMaintenance(const imu::Sample& sample, const Inclination& measured, int64_t now) {
+  const bool enabled = maintenance_.load(std::memory_order_acquire);
+  if (!calibration_.active()) webCalibration_ = false;
+  if (!enabled && webCalibration_) {
+    calibration_.cancel();
+    webCalibration_ = false;
+  }
+
+  MaintenanceCommand command{};
+  const bool requested = maintenanceCommands_.take(command) && enabled;
+  if (requested && command == MaintenanceCommand::Cancel) {
+    if (baseline_.active()) baseline_.cancel();
+    else if (calibration_.active()) calibration_.cancel();
+  }
+
+  const bool validating = baseline_.state() == BaselineState::Validating;
+  const bool calibrating = calibration_.active() || pending_ == Work::Accelerometer;
+  baseline_.observe(sample, measured, calibration_.data(), enabled, connected_, calibrating, now);
+
+  if (requested && !baseline_.active()) {
+    if (command == MaintenanceCommand::Calibrate && connected_ && !calibrating) {
+      calibration_.start(now);
+      baseline_.cancel();
+      webCalibration_ = true;
+    } else if (command == MaintenanceCommand::Baseline) {
+      baseline_.start(now, connected_ && !calibrating && calibration_.data().gyroConfirmed);
+    }
+  }
+
+  BaselineRecord record;
+  if (validating && maintenance_.load(std::memory_order_acquire) && baseline_.takeWrite(baselineFrame_, record)) baselineWrites_.publish(record);
 }
 
 void MpuSampler::taskEntry(void* context) { static_cast<MpuSampler*>(context)->run(); }
@@ -137,8 +194,13 @@ void MpuSampler::run() {
     }
     queueCalibrationWrite();
 
-    const Snapshot result{measured, now, skippedSlots, sample.status, calibration_.state(),
-                          state_, connected, cal.accelConfirmed, cal.gyroConfirmed};
+    updateMaintenance(sample, measured, esp_timer_get_time());
+    const auto baseline = baseline_.view(baselineFrame_);
+    const bool calibrating = calibration_.active();
+    const bool canCalibrate = connected && !calibrating && pending_ != Work::Accelerometer && !baseline.active();
+    const Snapshot result{measured, now, skippedSlots, sequence, sample.status, calibration_.state(),
+                          state_, connected, cal.accelConfirmed, cal.gyroConfirmed,
+                          calibrating, canCalibrate, baseline};
     snapshot_.publish(result);
   }
 }
