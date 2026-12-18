@@ -51,6 +51,7 @@ private:
   static constexpr uint32_t AUX_STABLE_MS = 3UL;
   static constexpr uint32_t ACK_TIMEOUT_MS = 1500UL;
   static constexpr uint32_t RETRY_DELAY_MS = 250UL;
+  static constexpr uint32_t RESUME_BATTERY_RETRY_MS = 1000UL;
   static constexpr uint32_t RESULT_DISPLAY_MS = 1200UL;
   static constexpr uint8_t MAX_RETRIES = 3U;
   static constexpr uint8_t MAX_RX_BYTES_PER_UPDATE = 64U;
@@ -74,6 +75,10 @@ private:
   bool _resultHoldActive;
   TowerSensors::BatteryRequestId _batteryRequestId;
   bool _batteryCycleFromDisconnected;
+  bool _adc2Suspended = false;
+  bool _resumePending = false;
+  bool _resumeBatteryRetry = false;
+  uint32_t _adc2ResumedAt = 0;
 
   uint32_t _bootSessionSeed;
   uint32_t _messageSequence;
@@ -88,6 +93,7 @@ private:
 
   void setStatus(NodeLoRaStatus status);
   void advanceSampleDeadline(uint32_t now);
+  bool sampleDue(uint32_t now, const TowerSensors& sensors) const;
   void startScheduledCycle(uint32_t now, TowerSensors &sensors,
                            bool fromDisconnected);
   void cancelCycleBeforeWake(uint32_t now, const char *reason);

@@ -5,6 +5,7 @@
 #include <Wire.h>
 
 #include "../Imu/MpuSampler.h"
+#include "TowerAdc2.h"
 
 namespace TowerSensorConfig {
 // Bat de xem du lieu ADC da loc. Mac dinh OFF de khong spam Serial.
@@ -128,6 +129,7 @@ public:
   const TowerSensorData &data() const;
   nodeimu::MpuSampler& maintenanceSampler() { return _mpu; }
   void suspendAdc2(bool suspend, uint32_t now);
+  bool adc2Suspended() const { return _adc2Suspended; }
   bool isMpuReady() const;
   BatteryRequestId requestBatteryMeasurement(uint32_t now);
   bool isBatteryMeasurementComplete(BatteryRequestId requestId) const;
@@ -151,9 +153,8 @@ private:
 
 
   nodeimu::MpuSampler _mpu;
-  uint8_t _lm35Pin;
+  TowerAdc2 _adc;
   uint8_t _batteryMeasurePin;
-  uint8_t _batteryAdcPin;
   bool _mpuReady;
   bool _adc2Suspended = false;
   TowerSensorData _data;

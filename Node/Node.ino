@@ -112,7 +112,9 @@ void setup() {
 }
 
 void loop() {
+  maintenance.service(millis());
   const uint32_t now = millis();
+  towerSensors.suspendAdc2(maintenance.ownsAdc2(), now);
   towerSensors.update(now);
   updateOverheatRelay(now);
   nodeLoRa.update(now, towerSensors);
@@ -153,12 +155,11 @@ void updateOledButton(uint32_t now) {
       now - buttonLastTransitionAt >= BUTTON_HOLD_MS) {
     buttonHoldHandled = true;
     if (maintenance.ownsAdc2()) {
-      maintenance.stop();
+      maintenance.stop(now);
     } else {
       towerSensors.suspendAdc2(true, now);
-      maintenance.start();
+      maintenance.start(now);
     }
-    towerSensors.suspendAdc2(maintenance.ownsAdc2(), millis());
   }
 
   if (oledAwake && now - oledAwakeSince >= OLED_ON_DURATION_MS) {

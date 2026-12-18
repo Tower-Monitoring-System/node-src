@@ -2,6 +2,9 @@
 #include "../Node/src/Imu/SensorCalibration/CalibrationStore.h"
 #include <cassert>
 #include <cstdio>
+#include <cstring>
+#include <WiFi.h>
+#include <esp_adc/adc_oneshot.h>
 
 namespace test {
 struct DisplayReading {
@@ -33,35 +36,29 @@ class Lora_Connect_Effect {
   void update() { ++test::display.frames; }
 };
 
-#define NODE_LORA_MANAGER_H
-enum class NodeLoRaStatus : uint8_t { SLEEP, READY, SENDING, SUCCESS, RETRY, FAILED, DISCONNECTED };
-class NodeLoRaManager {
+#define LoRa_E32_h
+enum MODE_TYPE { MODE_0_NORMAL, MODE_3_SLEEP = 3, MODE_INIT = 255 };
+enum { UART_BPS_RATE_9600, SERIAL_8N1, E32_SUCCESS };
+class LoRa_E32 {
  public:
-  NodeLoRaManager(HardwareSerial&, int8_t, int8_t, int8_t, int8_t, int8_t, uint16_t) {}
-  bool begin(uint32_t) { return true; }
-  void update(uint32_t, TowerSensors&) {}
-  NodeLoRaStatus status() const { return NodeLoRaStatus::SLEEP; }
-};
-
-#define NODE_MAINTENANCE_DASHBOARD_H
-namespace nodeweb {
-class MaintenanceDashboard {
- public:
-  MaintenanceDashboard(nodeimu::MpuSampler& sampler, uint16_t) : sampler_(sampler) {}
-  bool start() { active_ = true; sampler_.setMaintenance(true); return true; }
-  void stop() { active_ = false; sampler_.setMaintenance(false); }
-  bool ownsAdc2() const { return active_; }
+  LoRa_E32(int, int, HardwareSerial*, int, int m0, int m1, int, int) : m0_(m0), m1_(m1) {}
+  bool begin() { return true; }
+  int setModePinsNoWait(MODE_TYPE mode) {
+    digitalWrite(m0_, mode == MODE_3_SLEEP ? HIGH : LOW);
+    digitalWrite(m1_, mode == MODE_3_SLEEP ? HIGH : LOW);
+    return E32_SUCCESS;
+  }
  private:
-  nodeimu::MpuSampler& sampler_;
-  bool active_ = false;
+  int m0_, m1_;
 };
-} // namespace nodeweb
 
 #include "../Node/Node.ino"
+#include "../Node/src/LoRa/NodeLoRaManager.cpp"
 
 namespace {
 TowerSensors::BatteryRequestId batteryRequest = TowerSensors::INVALID_BATTERY_REQUEST_ID;
 unsigned pausedAdcReads = 0;
+uint32_t previousMessageId = 0;
 
 void setAcceleration(float roll, float pitch) {
   const auto gravity = imu::tilt::gravityVector({roll, pitch, NAN});
@@ -73,9 +70,33 @@ void setAcceleration(float roll, float pitch) {
   }
 }
 
+void acceptPacket(size_t count) {
+  using namespace TowerLoRaProtocol;
+  DataPacket packet{};
+  assert(mock::radioOutput.size() == count * sizeof(packet));
+  std::memcpy(&packet, mock::radioOutput.data() + (count - 1) * sizeof(packet), sizeof(packet));
+  assert(validate(packet) && packet.nodeId == LORA_NODE_ID);
+  assert(packet.messageId != previousMessageId);
+  previousMessageId = packet.messageId;
+  constexpr uint8_t expectedFlags =
+      FLAG_X_VALID | FLAG_Y_VALID | FLAG_Z_VALID | FLAG_TEMPERATURE_VALID | FLAG_BATTERY_VALID;
+  assert((packet.validFlags & expectedFlags) == expectedFlags);
+  assert(packet.batteryMillivolts == 12230 && packet.temperatureCentidegreesC == 3352);
+  assert(digitalRead(BATTERY_MEASURE_PIN) == LOW && towerSensors.data().batteryValid);
+  AckPacket ack{};
+  ack.nodeId = packet.nodeId;
+  ack.messageId = packet.messageId;
+  ack.status = ACK_ACCEPTED;
+  finalize(ack);
+  mock::radioInput.append(reinterpret_cast<const char*>(&ack), sizeof(ack));
+}
+
 void onRelease(unsigned slot) {
-  if (slot == 20 || slot == 790 || slot == 920) mock::pinLevel[OLED_BUTTON_PIN] = LOW;
-  if (slot == 28 || slot == 900 || slot == 1030) mock::pinLevel[OLED_BUTTON_PIN] = HIGH;
+  if (slot == 20 || slot == 790 || slot == 920 || slot == 1300 || slot == 4200 || slot == 4600)
+    mock::pinLevel[OLED_BUTTON_PIN] = LOW;
+  if (slot == 28 || slot == 900 || slot == 1030 || slot == 1410 || slot == 4310 || slot == 4710)
+    mock::pinLevel[OLED_BUTTON_PIN] = HIGH;
+  if (slot == 4600) mock::softApStartFails = true;
   if (slot == 790) mock::adcMilliVolts[LM35_PIN] = 384;
   if (slot == 30) {
     batteryRequest = towerSensors.requestBatteryMeasurement(millis());
@@ -150,17 +171,72 @@ void onRelease(unsigned slot) {
     pausedAdcReads = mock::adcReads;
     assert(towerSensors.requestBatteryMeasurement(millis()) == TowerSensors::INVALID_BATTERY_REQUEST_ID);
   }
-  if (slot == 1019) assert(maintenance.ownsAdc2() && mock::adcReads == pausedAdcReads);
+  if (slot == 1019) {
+    assert(maintenance.ownsAdc2() && mock::adcReads == pausedAdcReads);
+    mock::wifiStopFailures = 1;
+  }
+  if (slot == 1029) {
+    assert(!mock::httpRunning && maintenance.ownsAdc2());
+    assert(mock::adcReads == pausedAdcReads && mock::radioOutput.empty());
+  }
   if (slot == 1050) {
+    assert(!maintenance.ownsAdc2() && !data.temperatureValid);
+    assert(mock::radioOutput.empty() && mock::adcTimeouts > 0);
+  }
+  if (slot == 1070) {
     assert(!maintenance.ownsAdc2() && mock::adcReads > pausedAdcReads);
     assert(data.temperatureValid && fabsf(data.temperatureCelsius - 33.52f) < .02f);
+  }
+  if (slot == 1110) acceptPacket(1);
+  if (slot == 1111) assert(nodeLoRa.status() == NodeLoRaStatus::SUCCESS);
+  if (slot == 1415) {
+    assert(maintenance.ownsAdc2() && mock::httpRunning);
+    pausedAdcReads = mock::adcReads;
+  }
+  if (slot == 4199) {
+    // The next regular telemetry deadline passed inside this AP session.
+    assert(maintenance.ownsAdc2() && mock::adcReads == pausedAdcReads);
+    assert(mock::radioOutput.size() == sizeof(TowerLoRaProtocol::DataPacket));
+    assert(digitalRead(LORA_M0_PIN) == HIGH && digitalRead(LORA_M1_PIN) == HIGH);
+  }
+  if (slot == 4300) mock::batteryTimeoutsRemaining = TowerSensorConfig::BATTERY_MAX_SAMPLE_ATTEMPTS;
+  if (slot == 4340) {
+    assert(mock::batteryTimeoutsRemaining == 0 && !data.batteryValid && data.temperatureValid);
+    assert(mock::radioOutput.size() == sizeof(TowerLoRaProtocol::DataPacket));
+    assert(digitalRead(BATTERY_MEASURE_PIN) == LOW && digitalRead(LORA_M0_PIN) == HIGH);
+  }
+  if (slot == 4420) acceptPacket(2);
+  if (slot == 4421) {
+    assert(nodeLoRa.status() == NodeLoRaStatus::SUCCESS);
+    assert(!mock::httpRunning && mock::wifiStops == 3);
+  }
+  if (slot == 4750) {
+    assert(!maintenance.ownsAdc2() && !mock::httpRunning && !mock::wifiActive);
+    assert(data.temperatureValid && mock::wifiStops == 4);
+    mock::softApStartFails = false;
+  }
+  if (slot == 7410) {
+    // Keep AUX low once the next packet has gone out, with no ACK for it.
+    assert(mock::radioOutput.size() == 3 * sizeof(TowerLoRaProtocol::DataPacket));
+    mock::pinLevel[LORA_AUX_PIN] = LOW;
+  }
+  if (slot == 7600) {
+    assert(nodeLoRa.status() == NodeLoRaStatus::DISCONNECTED);
+    assert(digitalRead(LORA_M0_PIN) == HIGH && digitalRead(LORA_M1_PIN) == HIGH);
+    mock::pinLevel[LORA_AUX_PIN] = HIGH;
+  }
+  if (slot == 10420) acceptPacket(4);
+  if (slot == 10421) {
+    assert(nodeLoRa.status() == NodeLoRaStatus::SUCCESS);
     throw mock::EndSimulation{};
   }
+  assert(slot <= 10421);
 }
 } // namespace
 
 int main() {
   mock::pinLevel[OLED_BUTTON_PIN] = HIGH;
+  mock::pinLevel[LORA_AUX_PIN] = HIGH;
   mock::adcMilliVolts[LM35_PIN] = 384;
   mock::adcMilliVolts[BATTERY_ADC_PIN] = 2506;
   mpuWire.respondingAddress = 0x68;
@@ -175,6 +251,6 @@ int main() {
     mock::samplingTask(mock::context);
     assert(false);
   } catch (const mock::EndSimulation&) {
-    std::puts("Node loop: GPIO23 hold, ADC2 pause and restore, OLED, gyro-only operation and relay passed");
+    std::puts("Node loop: AP shutdown retry, ADC2 ownership, fresh LoRa recovery and Master ACK passed");
   }
 }

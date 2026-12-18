@@ -45,7 +45,9 @@ def main():
             "driver": [TESTS / "test_driver.cpp", driver],
             "inclination": [TESTS / "test_inclination.cpp", *pipeline_sources(), LORA / "LoRaProtocol.cpp"],
             "scheduler": [TESTS / "test_sampler.cpp", *sampler],
-            "node_loop": [TESTS / "test_node_loop.cpp", IMU.parent / "Sensors/Tower_Sensors.cpp", *sampler],
+            "node_loop": [TESTS / "test_node_loop.cpp", IMU.parent / "Sensors/Tower_Sensors.cpp",
+                          IMU.parent / "Sensors/TowerAdc2.cpp", IMU.parent / "WebDashboard/MaintenanceDashboard.cpp",
+                          LORA / "LoRaProtocol.cpp", *sampler],
         }
         for name, sources in suites.items():
             binary, env = build(cxx, directory, name, sources)

@@ -8,6 +8,8 @@
 
 namespace nodeweb {
 namespace {
+constexpr uint32_t kStopRetryMs = 500;
+
 const char* flag(bool on) { return on ? "true" : "false"; }
 
 void number(char (&out)[24], float value) {
@@ -36,8 +38,8 @@ esp_err_t reply(httpd_req_t* request, const char* status, const char* json) {
 }
 } // namespace
 
-bool MaintenanceDashboard::start() {
-  if (radioOn_) return false;
+bool MaintenanceDashboard::start(uint32_t now) {
+  if (radioOn_ || stopping_) return false;
   char ssid[32];
   snprintf(ssid, sizeof(ssid), "%s-%02u", kApSsidPrefix, unsigned(nodeId_));
   const IPAddress ip(192, 168, 4, 1);
@@ -45,7 +47,7 @@ bool MaintenanceDashboard::start() {
   radioOn_ = true;
   if (!WiFi.mode(WIFI_AP) || !WiFi.softAPConfig(ip, ip, IPAddress(255, 255, 255, 0)) ||
       !WiFi.softAP(ssid, kApPassword, 1, false, 2)) {
-    stop();
+    stop(now);
     Serial.println("[WEB] AP start failed");
     return false;
   }
@@ -56,7 +58,7 @@ bool MaintenanceDashboard::start() {
   config.recv_wait_timeout = 1;
   config.send_wait_timeout = 1;
   if (httpd_start(&server_, &config) != ESP_OK) {
-    stop();
+    stop(now);
     Serial.println("[WEB] HTTP start failed");
     return false;
   }
@@ -67,7 +69,7 @@ bool MaintenanceDashboard::start() {
   for (auto& route : routes) {
     route.user_ctx = this;
     if (httpd_register_uri_handler(server_, &route) != ESP_OK) {
-      stop();
+      stop(now);
       Serial.println("[WEB] HTTP route registration failed");
       return false;
     }
@@ -77,15 +79,28 @@ bool MaintenanceDashboard::start() {
   return true;
 }
 
-void MaintenanceDashboard::stop() {
+void MaintenanceDashboard::stop(uint32_t now) {
   sampler_.setMaintenance(false);
-  if (server_) {
-    httpd_stop(server_);
-    server_ = nullptr;
+  stopping_ = true;
+  attemptStop(now);
+  if (stopping_) Serial.println("[WEB] Shutdown pending; retrying");
+}
+
+void MaintenanceDashboard::service(uint32_t now) {
+  if (stopping_ && now - lastStopAttemptAt_ >= kStopRetryMs) attemptStop(now);
+}
+
+void MaintenanceDashboard::attemptStop(uint32_t now) {
+  lastStopAttemptAt_ = now;
+  if (server_ && httpd_stop(server_) == ESP_OK) server_ = nullptr;
+
+  // Request full shutdown once per attempt. Clearing the AP configuration
+  // separately neither releases ADC2 nor proves that Wi-Fi has stopped.
+  if (radioOn_ && WiFi.mode(WIFI_OFF) && WiFi.getMode() == WIFI_OFF) {
+    radioOn_ = false;
+    Serial.println("[WEB] AP off; ADC2 released");
   }
-  WiFi.softAPdisconnect(true);
-  radioOn_ = !WiFi.mode(WIFI_OFF) && WiFi.getMode() != WIFI_OFF;
-  Serial.println(radioOn_ ? "[WEB] Wi-Fi stop failed; ADC2 stays suspended" : "[WEB] AP off");
+  stopping_ = radioOn_ || server_;
 }
 
 esp_err_t MaintenanceDashboard::page(httpd_req_t* request) {

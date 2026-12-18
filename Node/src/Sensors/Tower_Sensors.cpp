@@ -24,9 +24,7 @@ const char* commandStatus(nodeimu::CommandState state) {
 
 TowerSensors::TowerSensors(TwoWire &mpuWire, uint8_t mpuAddress)
     : _mpu(mpuWire, mpuAddress),
-      _lm35Pin(0),
       _batteryMeasurePin(0),
-      _batteryAdcPin(0),
       _mpuReady(false),
       _data(),
       _lm35RawSamples{},
@@ -55,27 +53,12 @@ TowerSensors::TowerSensors(TwoWire &mpuWire, uint8_t mpuAddress)
 bool TowerSensors::begin(int8_t mpuSdaPin, int8_t mpuSclPin,
                          uint8_t lm35Pin, uint8_t batteryMeasurePin,
                          uint8_t batteryAdcPin) {
-  _lm35Pin = lm35Pin;
   _batteryMeasurePin = batteryMeasurePin;
-  _batteryAdcPin = batteryAdcPin;
-
-  // Fail-safe: cau phan ap Battery phai OFF truoc moi thao tac khoi tao khac.
-  pinMode(_batteryMeasurePin, OUTPUT);
   digitalWrite(_batteryMeasurePin, LOW);
-  pinMode(_batteryAdcPin, INPUT);
+  pinMode(_batteryMeasurePin, OUTPUT);
 
-  pinMode(_lm35Pin, INPUT);
-  analogReadResolution(12);
-
-  // Cau hinh attenuation rieng cho tung channel. Khong dung
-  // analogSetAttenuation() toan cuc vi no lam thay doi ca LM35 va Battery moi
-  // khi do pin. GPIO4 luon 0 dB, GPIO27 luon 11 dB.
-  analogSetPinAttenuation(_lm35Pin, ADC_0db);
-  analogSetPinAttenuation(_batteryAdcPin, ADC_11db);
-  (void)analogRead(_lm35Pin);
-  (void)analogRead(_batteryAdcPin);
-  _lm35WarmupSamplesRemaining =
-      TowerSensorConfig::LM35_WARMUP_SAMPLE_COUNT;
+  _adc.begin(lm35Pin, batteryAdcPin);
+  _lm35WarmupSamplesRemaining = TowerSensorConfig::LM35_WARMUP_SAMPLE_COUNT;
 
   const uint32_t now = millis();
   _lastLm35SampleAt = now;
@@ -101,6 +84,8 @@ void TowerSensors::suspendAdc2(bool suspend, uint32_t now) {
   _adc2Suspended = suspend;
   if (_batteryState != BatteryState::IDLE) abortBatteryMeasurement(now);
   _data.batteryValid = false;
+  _data.batteryVoltage = NAN;
+  _batteryFilterInitialized = false;
   _data.temperatureValid = false;
   _data.temperatureCelsius = NAN;
   _lm35SampleCount = 0;
@@ -285,18 +270,14 @@ void TowerSensors::updateLm35(uint32_t now) {
   }
   _lastLm35SampleAt = now;
 
-  const uint16_t raw = analogRead(_lm35Pin);
-  const uint32_t milliVolts = analogReadMilliVolts(_lm35Pin);
-
-  // Sau moi lan chuyen attenuation, bo cac conversion dau de sample-and-hold
-  // cua ADC2 nap lai theo nguon LM35 tro khang cao hon.
-  if (_lm35WarmupSamplesRemaining > 0U) {
+  uint16_t raw, milliVolts;
+  if (!_adc.readTemperature(raw, milliVolts)) {
+    _lm35SampleCount = 0;
+  } else if (_lm35WarmupSamplesRemaining > 0U) {
     --_lm35WarmupSamplesRemaining;
-  } else if (raw <= 4095U &&
-             milliVolts <= TowerSensorConfig::LM35_ADC_MAX_VALID_MV) {
+  } else if (milliVolts <= TowerSensorConfig::LM35_ADC_MAX_VALID_MV) {
     _lm35RawSamples[_lm35SampleCount] = raw;
-    _lm35MilliVoltSamples[_lm35SampleCount] =
-        static_cast<uint16_t>(milliVolts);
+    _lm35MilliVoltSamples[_lm35SampleCount] = milliVolts;
     ++_lm35SampleCount;
     if (_lm35SampleCount >= LM35_WINDOW_SIZE) {
       processLm35Window(now);
@@ -415,24 +396,21 @@ void TowerSensors::sampleBattery(uint32_t now) {
          _batterySampleCount < TowerSensorConfig::BATTERY_SAMPLE_COUNT &&
          _batteryAttemptCount <
              TowerSensorConfig::BATTERY_MAX_SAMPLE_ATTEMPTS) {
-    const uint16_t raw = analogRead(_batteryAdcPin);
-    const uint32_t milliVolts = analogReadMilliVolts(_batteryAdcPin);
-    _batteryLastAdcMilliVolts = static_cast<uint16_t>(
-        min(milliVolts, static_cast<uint32_t>(UINT16_MAX)));
+    uint16_t raw, milliVolts;
+    const bool read = _adc.readBattery(raw, milliVolts);
+    if (read) _batteryLastAdcMilliVolts = milliVolts;
     ++readsThisUpdate;
 
-    if (_batteryWarmupSamplesRemaining > 0U) {
+    if (read && _batteryWarmupSamplesRemaining > 0U) {
       --_batteryWarmupSamplesRemaining;
       continue;
     }
 
     ++_batteryAttemptCount;
-    if (raw <= 4095U &&
-        milliVolts >= TowerSensorConfig::BATTERY_ADC_MIN_VALID_MV &&
+    if (read && milliVolts >= TowerSensorConfig::BATTERY_ADC_MIN_VALID_MV &&
         milliVolts <= TowerSensorConfig::BATTERY_ADC_MAX_VALID_MV) {
       _batteryRawSamples[_batterySampleCount] = raw;
-      _batteryMilliVoltSamples[_batterySampleCount] =
-          static_cast<uint16_t>(milliVolts);
+      _batteryMilliVoltSamples[_batterySampleCount] = milliVolts;
       ++_batterySampleCount;
     }
   }

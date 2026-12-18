@@ -60,6 +60,15 @@ bool NodeLoRaManager::begin(uint32_t now) {
 }
 
 void NodeLoRaManager::update(uint32_t now, TowerSensors &sensors) {
+  const bool suspended = sensors.adc2Suspended();
+  if (suspended && !_adc2Suspended) _resumeBatteryRetry = false;
+  if (!suspended && _adc2Suspended) {
+    _adc2ResumedAt = now;
+    _nextSampleAt = now;
+    _resumePending = true;
+  }
+  _adc2Suspended = suspended;
+
   if (_state == State::WAITING_SEND_AUX ||
       _state == State::WAITING_ACK || _state == State::RETRY_DELAY) {
     if (processIncomingAck(now)) {
@@ -83,13 +92,13 @@ void NodeLoRaManager::update(uint32_t now, TowerSensors &sensors) {
         setStatus(NodeLoRaStatus::SLEEP);
       }
 
-      if (timeReached(now, _nextSampleAt)) {
+      if (sampleDue(now, sensors)) {
         startScheduledCycle(now, sensors, false);
       }
       break;
 
     case State::DISCONNECTED_SLEEP:
-      if (timeReached(now, _nextSampleAt)) {
+      if (sampleDue(now, sensors)) {
         startScheduledCycle(now, sensors, true);
       }
       break;
@@ -154,6 +163,7 @@ void NodeLoRaManager::update(uint32_t now, TowerSensors &sensors) {
 
       discardStaleInput();
       prepareSnapshot(sensorData);
+      _resumeBatteryRetry = false;
       _batteryRequestId = TowerSensors::INVALID_BATTERY_REQUEST_ID;
       _batteryCycleFromDisconnected = false;
       _state = State::WAITING_SEND_AUX;
@@ -189,6 +199,8 @@ void NodeLoRaManager::update(uint32_t now, TowerSensors &sensors) {
     case State::RETRY_DELAY:
       if (timeReached(now, _retryAt) && isAuxStableReady(now)) {
         sendCurrentPacket(now);
+      } else if (now - _stateStartedAt >= MODE_TIMEOUT_MS) {
+        enterDisconnectedSleep(now, "RETRY AUX");
       }
       break;
 
@@ -243,8 +255,22 @@ void NodeLoRaManager::advanceSampleDeadline(uint32_t now) {
   _nextSampleAt += (elapsedIntervals + 1U) * SAMPLE_INTERVAL_MS;
 }
 
+bool NodeLoRaManager::sampleDue(uint32_t now, const TowerSensors& sensors) const {
+  if (_adc2Suspended || !timeReached(now, _nextSampleAt)) return false;
+  // Let LM35 refill its window after AP shutdown. If it stays faulty, the
+  // existing packet flags allow sending valid battery and orientation anyway.
+  return !_resumePending || sensors.data().temperatureValid ||
+         now - _adc2ResumedAt >= TowerSensorConfig::LM35_INVALID_TIMEOUT_MS;
+}
+
 void NodeLoRaManager::startScheduledCycle(uint32_t now, TowerSensors &sensors,
                                           bool fromDisconnected) {
+  if (_resumePending) {
+    _nextSampleAt = now;
+    _resumePending = false;
+    _resumeBatteryRetry = true;
+    Serial.println("[LORA] ADC2 resumed; acquiring fresh telemetry");
+  }
   advanceSampleDeadline(now);
   _batteryCycleFromDisconnected = fromDisconnected;
   _batteryRequestId = sensors.requestBatteryMeasurement(now);
@@ -267,7 +293,13 @@ void NodeLoRaManager::startScheduledCycle(uint32_t now, TowerSensors &sensors,
 
 void NodeLoRaManager::cancelCycleBeforeWake(uint32_t now,
                                             const char *reason) {
-  Serial.printf("[LORA] %s; telemetry cycle skipped\n", reason);
+  if (_resumeBatteryRetry) {
+    _resumeBatteryRetry = false;
+    _nextSampleAt = now + RESUME_BATTERY_RETRY_MS;
+    Serial.printf("[LORA] %s; retrying battery after ADC2 recovery\n", reason);
+  } else {
+    Serial.printf("[LORA] %s; telemetry cycle skipped\n", reason);
+  }
   _batteryRequestId = TowerSensors::INVALID_BATTERY_REQUEST_ID;
   _stateStartedAt = now;
 
@@ -321,6 +353,7 @@ void NodeLoRaManager::enterDisconnectedSleep(uint32_t now,
   Serial.printf("[LORA] DISCONNECTED (%s)\n", reason);
   setStatus(NodeLoRaStatus::DISCONNECTED);
   _radio.setModePinsNoWait(MODE_3_SLEEP);
+  _resumeBatteryRetry = false;
   _batteryRequestId = TowerSensors::INVALID_BATTERY_REQUEST_ID;
   _batteryCycleFromDisconnected = false;
   _state = State::DISCONNECTED_SLEEP;
