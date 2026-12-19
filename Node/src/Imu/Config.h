@@ -6,7 +6,7 @@
 
 namespace config {
 
-constexpr uint32_t kI2cHz = 400000; // Use 100000 for a slower communication test.
+constexpr uint32_t kI2cHz = 400000; // Use 100 kHz to diagnose marginal I2C wiring.
 constexpr uint16_t kI2cTimeoutMs = 4;
 constexpr uint8_t kDlpf = 4;
 constexpr uint32_t kSampleIntervalUs = 20000;
@@ -29,7 +29,7 @@ constexpr KalmanParameters kStandaloneGravityKalman = gravityNoiseFromDegrees(0.
 constexpr size_t kMovingAverageSize = 10;
 constexpr float kMovingAverageMinResultant = 0.10f;
 constexpr float kGravityToleranceG = 0.10f;
-// Signed sensor axes expressed in enclosure X, Y, Z. Verify on the assembled Node.
+// Keep the signed mapping aligned with the installed enclosure to preserve baseline validity.
 constexpr int8_t kMountingX = 1, kMountingY = -2, kMountingZ = -3;
 constexpr unsigned kCalibrationSamples = 2000;
 constexpr int64_t kCalibrationTimeoutUs = 120000000;

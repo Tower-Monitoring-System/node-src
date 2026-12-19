@@ -12,8 +12,7 @@ constexpr int16_t ANTENNA_Y = 21;
 constexpr uint32_t OLED_I2C_CLOCK_HZ = 400000UL;
 constexpr uint32_t LOW_BATTERY_BLINK_INTERVAL_MS = 500UL;
 
-// Duong cong xa cua LiFePO4 rat phang, vi vay cac nguong nay chi dung de tao
-// bieu tuong muc pin tuong doi. Dien ap so BAT:x.xxV moi la gia tri can dung.
+// The flat LiFePO4 discharge curve limits the icon to a rough voltage indicator.
 constexpr uint16_t LIFEPO4_4S_CRITICAL_CV = 1120U;
 constexpr uint16_t LIFEPO4_4S_LOW_CV = 1200U;
 constexpr uint16_t LIFEPO4_4S_MID_CV = 1260U;
@@ -71,9 +70,7 @@ bool Lora_Connect_Effect::begin(uint8_t i2cAddress) {
     return false;
   }
 
-  // SH1106 cap nhat ca framebuffer moi lan display(). Dat bus OLED len
-  // Fast-mode 400 kHz de frame 128x64 khong chiem qua nhieu thoi gian loop,
-  // tranh lam MPU6050 FIFO va state machine LoRa bi cham theo.
+  // Fast-mode I2C limits the time a full 128x64 framebuffer transfer holds the loop.
   _wire->setClock(OLED_I2C_CLOCK_HZ);
 
   _display.clearDisplay();
@@ -110,8 +107,7 @@ void Lora_Connect_Effect::wake() {
     _sleeping = false;
   }
 
-  // Lan bat OLED phai ve lai frame hien tai ngay lap tuc, khong cho animation
-  // cu quyet dinh thoi diem ve lai man hinh.
+  // Redraw on wake so the display does not show a frame saved before sleep.
   _lastFrameAt = 0;
   _dirty = true;
 }
@@ -162,8 +158,7 @@ void Lora_Connect_Effect::setBatteryVoltage(float voltage) {
 }
 
 void Lora_Connect_Effect::setTemperature(float celsius) {
-  // LM35 trong Node duoc xu ly o mien nhiet do duong. Gia tri am duoc xem
-  // la du lieu khong hop le thay vi hien thi dau am tren OLED.
+  // The single-supply LM35 acquisition path represents nonnegative temperatures.
   const bool valid = isFinite(celsius) && celsius >= 0.0F;
   const int16_t quantized = valid ? quantizeTemperature(celsius) : 0;
   if (_temperatureValid == valid && _temperatureX10 == quantized) {
@@ -176,9 +171,7 @@ void Lora_Connect_Effect::setTemperature(float celsius) {
 }
 
 void Lora_Connect_Effect::setLoraState(State state) {
-  // Khong tu kich hoat trang thai LoRa khi thu vien vua khoi tao. Khi LoRa
-  // that duoc tich hop, lan goi setLoraState() dau tien se bat lai day du
-  // label va animation Sleep/Ready/Sending/Success/Failed/Retry/Disconnected.
+  // The first radio status comes from the LoRa manager to avoid implying a connection.
   if (!_loraStateActive) {
     _loraStateActive = true;
     _state = state;
@@ -370,9 +363,7 @@ void Lora_Connect_Effect::drawBatteryIcon(int16_t x, int16_t y) {
   if (percent > 0U && fillWidth == 0U) {
     fillWidth = 1U;
   }
-  // Blink theo thoi gian thuc, khong theo _frame. _frame co the tang rat nhanh
-  // khi telemetry lam OLED redraw lien tuc, neu dung _frame icon pin se nhap
-  // nhay nhanh/cham tuy tai he thong.
+  // Wall-clock timing keeps the blink rate independent of telemetry redraws.
   if (percent <= 15U &&
       ((millis() / LOW_BATTERY_BLINK_INTERVAL_MS) & 1U) != 0U) {
     fillWidth = 0U;
@@ -430,8 +421,6 @@ void Lora_Connect_Effect::drawStateMark() {
 
   switch (_state) {
     case State::SLEEP:
-      // Radio ngu nen khong ve song vo tuyen. Trang thai nay chi duoc luu
-      // trong RAM va khong lam OLED tu bat day.
       break;
 
     case State::SENDING: {

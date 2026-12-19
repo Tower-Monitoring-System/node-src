@@ -16,10 +16,7 @@ enum class LoraNodeState : uint8_t {
 };
 
 /**
- * Dashboard non-blocking cho OLED SH1106G 1.3 inch (128x64).
- *
- * Tat ca du lieu duoc luu bang bo dem co dinh. update() chi truyen mot frame
- * moi den OLED khi du lieu hien thi thay doi hoac animation den han.
+ * Fixed buffers and conditional redraws limit display overhead in the telemetry loop.
  */
 class Lora_Connect_Effect {
 public:
@@ -37,7 +34,6 @@ public:
   void setTemperature(float celsius);
   void setLoraState(State state);
 
-  // Ham tien ich de cap nhat mot snapshot cam bien trong mot lan goi.
   void setTelemetry(const char *towerId, float xDegrees, float yDegrees,
                     float zDegrees, float batteryVoltage,
                     float temperatureCelsius);

@@ -8,13 +8,12 @@
 #include "TowerAdc2.h"
 
 namespace TowerSensorConfig {
-// Bat de xem du lieu ADC da loc. Mac dinh OFF de khong spam Serial.
+// Keep periodic diagnostics off to limit UART traffic during acquisition.
 constexpr bool ADC_DIAGNOSTICS_ENABLED = false;
 constexpr uint32_t ADC_DIAGNOSTIC_INTERVAL_MS = 3000UL;
 
-// LM35 / GPIO4, ADC2 voi attenuation 0 dB. Calibration la anh xa tu mV do
-// boi analogReadMilliVolts() sang mV VOM. Diem 2 duoc khoi tao tu phep do
-// hien tai 384.0 mV -> 335.2 mV; cap nhat ca hai diem khi co hai muc VOM.
+// LM35 uses GPIO4 at ADC2 0 dB. The board correction maps 384.0 mV to 335.2 mV.
+// Use two multimeter reference points to calibrate both gain and offset.
 constexpr uint32_t LM35_SAMPLE_INTERVAL_MS = 10UL;
 constexpr uint32_t LM35_INVALID_TIMEOUT_MS = 2500UL;
 constexpr uint8_t LM35_SAMPLE_COUNT = 15;
@@ -36,17 +35,15 @@ constexpr float LM35_CALIBRATION_OFFSET_MV =
 constexpr float LM35_MV_PER_DEGREE_C = 10.0F;
 constexpr float LM35_FILTER_ALPHA = 0.18F;
 
-// Battery LiFePO4 4S: dung gia tri dien tro da do tren PCB, khong dung ratio
-// danh nghia 5.0. Calibration Battery duoc ap dung sau khi nhan ratio.
+// GPIO27 reads the LiFePO4 divider at ADC2 12 dB. Measured PCB resistors set the ratio.
 constexpr float BATTERY_R7_KILOOHMS = 29.60F;
 constexpr float BATTERY_R8_KILOOHMS = 7.57F;
 constexpr float BATTERY_DIVIDER_RATIO =
     (BATTERY_R7_KILOOHMS + BATTERY_R8_KILOOHMS) /
     BATTERY_R8_KILOOHMS;
 
-// Diem 12.30489 V la ket qua cua mau 12.53 V cu sau khi thay ratio 5.0 bang
-// ratio dien tro thuc. VOM tai cung thoi diem la 12.23 V. Thay hai cap diem
-// nay bang hai muc pin khac nhau de co calibration gain + offset day du.
+// The present gain aligns the divider estimate (12.30489 V) with the measured 12.23 V.
+// Use two measured battery levels to calibrate both gain and offset.
 constexpr float BATTERY_CALIBRATION_INPUT_POINT_1_VOLTS = 0.0F;
 constexpr float BATTERY_CALIBRATION_REFERENCE_POINT_1_VOLTS = 0.0F;
 constexpr float BATTERY_CALIBRATION_INPUT_POINT_2_VOLTS = 12.3048904F;
@@ -113,7 +110,7 @@ struct TowerSensorData {
         batteryValid(false) {}
 };
 
-// The MPU task publishes snapshots. ADC and battery work stay on the Node loop.
+// Keep ADC and battery work off the MPU task to protect its 50 Hz schedule.
 class TowerSensors {
 public:
   using BatteryRequestId = uint32_t;

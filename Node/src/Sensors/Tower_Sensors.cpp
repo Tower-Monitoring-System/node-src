@@ -111,8 +111,7 @@ TowerSensors::BatteryRequestId TowerSensors::requestBatteryMeasurement(
 
   _activeBatteryRequestId = _batteryRequestSequence;
   _batteryLastRequestSucceeded = false;
-  // Trong luc dang do, khong cho consumer xem gia tri cua chu ky truoc la moi.
-  // Dien ap cu van duoc giu noi bo de EMA lien tuc neu phep do nay thanh cong.
+  // Hide the previous voltage during acquisition so it cannot be sent as fresh.
   _data.batteryValid = false;
   startBatteryMeasurement(now);
   return _activeBatteryRequestId;
@@ -374,8 +373,7 @@ void TowerSensors::updateBattery(uint32_t now) {
 
   switch (_batteryState) {
     case BatteryState::IDLE:
-      // Battery chi duoc kich hoat boi requestBatteryMeasurement() cua chu ky
-      // telemetry. Khong ton tai timer Battery doc lap.
+      // Wait for the telemetry scheduler to keep the divider off between sends.
       break;
 
     case BatteryState::SETTLING:
@@ -436,7 +434,7 @@ void TowerSensors::sampleBattery(uint32_t now) {
 }
 
 void TowerSensors::finishBatteryMeasurement(uint32_t now) {
-  // Tat cau phan ap truoc khi xu ly so lieu de bao dam thoi gian ON ngan nhat.
+  // Disconnect the divider before filtering to minimize its on-time.
   digitalWrite(_batteryMeasurePin, LOW);
   _batteryState = BatteryState::IDLE;
 
@@ -506,7 +504,7 @@ void TowerSensors::abortBatteryMeasurement(uint32_t now) {
 }
 
 void TowerSensors::completeBatteryMeasurement(bool success) {
-  // Fail-safe cuoi cung cho moi duong thoat, ke ca mau ADC loi va timeout.
+  // Release the divider even when acquisition ends with an error or timeout.
   digitalWrite(_batteryMeasurePin, LOW);
   _batteryState = BatteryState::IDLE;
   _batteryLastRequestSucceeded = success;

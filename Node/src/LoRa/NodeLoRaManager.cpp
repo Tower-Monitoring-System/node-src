@@ -125,8 +125,7 @@ void NodeLoRaManager::update(uint32_t now, TowerSensors &sensors) {
                       sensors.data().batteryVoltage);
       }
 
-      // UART va GPIO da duoc khoi tao trong setup(). Chi doi mode/AUX bang
-      // state machine; khong goi begin() blocking trong loop().
+      // Reuse the UART so waking the radio does not block the sensor loop.
       if (!requestMode(MODE_0_NORMAL, now)) {
         _batteryRequestId = TowerSensors::INVALID_BATTERY_REQUEST_ID;
         enterDisconnectedSleep(now, _batteryCycleFromDisconnected
@@ -246,8 +245,7 @@ void NodeLoRaManager::setStatus(NodeLoRaStatus status) { _status = status; }
 void NodeLoRaManager::advanceSampleDeadline(uint32_t now) {
   static_assert(SAMPLE_INTERVAL_MS > 0U,
                 "LoRa sample interval must be greater than zero");
-  // Cong tu deadline cu thay vi now + interval de khong tich luy drift. Phep
-  // tru uint32_t giu dung hanh vi khi millis() rollover.
+  // Advance from the prior deadline so acquisition delays do not accumulate.
   const uint32_t elapsedIntervals =
       (now - _nextSampleAt) / SAMPLE_INTERVAL_MS;
   _nextSampleAt += (elapsedIntervals + 1U) * SAMPLE_INTERVAL_MS;
